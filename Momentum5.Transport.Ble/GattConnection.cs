@@ -7,11 +7,7 @@ namespace Momentum5.Transport.Ble;
 
 public sealed class GattOperationException(string message) : Exception(message);
 
-/// <summary>
-/// One BLE link. Fixes the flaky connect/disconnect of the old explorer: operations are serialized, a <see cref="GattSession"/> keeps the link
-/// while open, discovered services stay referenced until <see cref="DisposeAsync"/> (undisposed services keep Windows from dropping the link),
-/// and disposal unsubscribes, releases every WinRT object and waits briefly so an immediate reconnect starts clean.
-/// </summary>
+/// <summary>Services stay referenced until DisposeAsync: undisposed ones keep Windows from dropping the link.</summary>
 public sealed class GattConnection : IAsyncDisposable
 {
 	private readonly BluetoothLEDevice _device;
@@ -53,7 +49,6 @@ public sealed class GattConnection : IAsyncDisposable
 
 	public static async Task<GattConnection> OpenAsync(GattTarget target, Action<string>? log, CancellationToken ct)
 	{
-		ArgumentNullException.ThrowIfNull(target);
 		BluetoothLEDevice? device;
 		if (target.Address is { } address and not 0)
 		{
@@ -87,7 +82,6 @@ public sealed class GattConnection : IAsyncDisposable
 		return new GattConnection(device, session, log);
 	}
 
-	/// <summary>Enumerates services, characteristics and descriptors (this is also what makes Windows connect). Retries while the device is unreachable.</summary>
 	public async Task<IReadOnlyList<GattServiceInfo>> DiscoverAsync(BluetoothCacheMode cache, CancellationToken ct)
 	{
 		await _io.WaitAsync(ct).ConfigureAwait(false);

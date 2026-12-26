@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Momentum5.App.Pages.LowLatencyPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:cp="using:Momentum5.App.Controls">
+
+	<ScrollViewer>
+		<cp:ColumnPanel Style="{StaticResource PageColumn}">
+			<cp:PageHeader Text="Low latency" />
+
+			<cp:Group Style="{StaticResource FirstGroup}">
+				<cp:SwitchRow x:Name="AllowSwitch" Title="Allow low latency" Description="Keep this off until Sennheiser's firmware supports it. While it's off, the mode can't be turned on." IsOn="{x:Bind Vm.Allowed, Mode=OneWay}" IsEnabled="{x:Bind Vm.CanAllow, Mode=OneWay}" Toggled="Allow_Toggled" />
+				<cp:SwitchRow Title="Low latency" Description="Less delay for games and video. Turns off Hi-Res audio and aptX Lossless." IsOn="{x:Bind Vm.IsOn, Mode=TwoWay}" IsEnabled="{x:Bind Vm.CanSwitch, Mode=OneWay}" />
+				<cp:RestartRow />
+			</cp:Group>
+
+			<cp:Group>
+				<cp:InfoList ItemsSource="{x:Bind Vm.Facts}" />
+			</cp:Group>
+
+			<cp:Group Header="Delay test">
+				<TextBlock Text="You hear a click every second. Move the slider until the light flashes with it." TextWrapping="Wrap" />
+				<Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+					<Border x:Name="Flash" Width="28" Height="28" CornerRadius="14" BorderThickness="1" BorderBrush="{ThemeResource ControlStrongStrokeColorDefaultBrush}" AutomationProperties.AccessibilityView="Raw">
+						<Ellipse x:Name="Light" Fill="{ThemeResource MarkBrush}" Opacity="0" />
+					</Border>
+					<Slider Grid.Column="1" Minimum="0" Maximum="600" StepFrequency="5" SmallChange="5" LargeChange="20" Value="{x:Bind Vm.Delay, Mode=TwoWay}" AutomationProperties.Name="Delay in milliseconds" VerticalAlignment="Center" />
+					<TextBlock Grid.Column="2" Text="{x:Bind Vm.DelayText, Mode=OneWay}" MinWidth="48" TextAlignment="Right" VerticalAlignment="Center" />
+				</Grid>
+				<cp:WrapPanel>
+					<Button x:Name="RunButton" Content="Start" Click="Run_Click" />
+					<Button Content="Save result" Click="SaveDelay_Click" />
+				</cp:WrapPanel>
+			</cp:Group>
+
+			<cp:Group Header="Log">
+				<TextBlock Style="{StaticResource CaptionStyle}" Text="Nothing yet. Battery use, connection, codec and every command are logged while low latency is allowed." Visibility="{x:Bind Empty(Vm.HasLog), Mode=OneWay}" />
+				<cp:WrapPanel Visibility="{x:Bind Vm.HasLog, Mode=OneWay}">
+					<Button Content="Copy all" Click="Copy_Click" />
+					<Button Content="Open folder" Click="Folder_Click" />
+				</cp:WrapPanel>
+				<ListView ItemsSource="{x:Bind Vm.Lines}" SelectionMode="None" MaxHeight="260" Margin="-12,0" AutomationProperties.Name="Log" Visibility="{x:Bind Vm.HasLog, Mode=OneWay}">
+					<ListView.ItemTemplate>
+						<DataTemplate x:DataType="x:String">
+							<TextBlock Style="{StaticResource CaptionStyle}" Text="{x:Bind}" IsTextSelectionEnabled="True" Margin="0,2" />
+						</DataTemplate>
+					</ListView.ItemTemplate>
+				</ListView>
+			</cp:Group>
+		</cp:ColumnPanel>
+	</ScrollViewer>
+</Page>

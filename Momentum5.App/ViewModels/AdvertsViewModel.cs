@@ -32,7 +32,6 @@ public sealed partial class SightingRow : ObservableObject
 	public partial string Note { get; set; } = string.Empty;
 }
 
-/// <summary>U-15: BLE sightings. Live feed from the app's presence watcher plus an on-demand scan of everything nearby.</summary>
 public sealed partial class AdvertsViewModel : ObservableObject, IDisposable
 {
 	private readonly AppServices _services;
@@ -41,15 +40,8 @@ public sealed partial class AdvertsViewModel : ObservableObject, IDisposable
 	public AdvertsViewModel(AppServices services)
 	{
 		_services = services;
-		ScanCommand = new AsyncRelayCommand(ScanAsync, () => !IsScanning);
-		if (services.Adverts is { } adverts)
-		{
-			adverts.Sighted += OnSighted;
-		}
-
-		Status = services.Adverts is null
-			? "No BLE watcher in the simulator."
-			: "Listening for the headset. It only advertises in pairing mode (Swift Pair beacon); use Scan for everything nearby.";
+		ScanCommand = new AsyncRelayCommand(ScanAsync, () => !IsScanning && !_services.Simulated);
+		Status = services.Simulated ? "Not available in the simulator." : "The headset only shows up in pairing mode.";
 	}
 
 	public ObservableCollection<SightingRow> Rows { get; } = [];
@@ -76,20 +68,11 @@ public sealed partial class AdvertsViewModel : ObservableObject, IDisposable
 		return row;
 	}
 
-	private void OnSighted(object? sender, AdvertisementSighting a) => _services.Ui.Post(() =>
-	{
-		var row = Row(a.Address);
-		row.Name = a.Name ?? row.Name;
-		row.Rssi = $"{a.Rssi} dBm";
-		row.LastSeen = a.Timestamp.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-		row.Note = "live";
-	});
-
 	private async Task ScanAsync()
 	{
 		IsScanning = true;
 		_cts = new CancellationTokenSource();
-		Status = "Scanning for 8 s…";
+		Status = "Scanning...";
 		try
 		{
 			var list = await GattLab.ScanAsync(TimeSpan.FromSeconds(8), _services.Current.LastDeviceAddress, _cts.Token);
@@ -102,7 +85,7 @@ public sealed partial class AdvertsViewModel : ObservableObject, IDisposable
 				row.Note = c.Reason.Length > 0 ? c.Reason : c.AdvertisementTypes;
 			}
 
-			Status = $"{list.Count} device(s) seen.";
+			Status = list.Count == 1 ? "1 device found." : $"{list.Count} devices found.";
 		}
 		catch (OperationCanceledException)
 		{
@@ -121,9 +104,5 @@ public sealed partial class AdvertsViewModel : ObservableObject, IDisposable
 	public void Dispose()
 	{
 		_cts?.Cancel();
-		if (_services.Adverts is { } adverts)
-		{
-			adverts.Sighted -= OnSighted;
-		}
 	}
 }

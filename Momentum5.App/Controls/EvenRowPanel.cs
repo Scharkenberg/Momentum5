@@ -5,7 +5,6 @@ using Windows.Foundation;
 
 namespace Momentum5.App.Controls;
 
-/// <summary>Lays children out in one row of equal-width cells that always fit the available width (e.g. EQ band sliders).</summary>
 public sealed partial class EvenRowPanel : Panel
 {
 	public static readonly DependencyProperty MaxItemWidthProperty =
@@ -34,17 +33,19 @@ public sealed partial class EvenRowPanel : Panel
 			h = Math.Max(h, child.DesiredSize.Height);
 		}
 
-		return new Size(cell * Children.Count, h);
+		return new Size(double.IsInfinity(availableSize.Width) ? cell * Children.Count : availableSize.Width, h);
 	}
 
 	protected override Size ArrangeOverride(Size finalSize)
 	{
 		var cell = Cell(finalSize.Width);
-		var x = Math.Max(0, (finalSize.Width - cell * Children.Count) / 2);
+		// Outer cells sit on the column edges; the rest are spread evenly between them.
+		var step = Children.Count > 1 ? (finalSize.Width - cell) / (Children.Count - 1) : 0;
+		var x = 0.0;
 		foreach (var child in Children)
 		{
 			child.Arrange(new Rect(x, 0, cell, finalSize.Height));
-			x += cell;
+			x += step;
 		}
 
 		return finalSize;

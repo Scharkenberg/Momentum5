@@ -15,79 +15,57 @@ public enum SessionPhase
 	RadioOff,
 }
 
-/// <param name="Phase">where the supervisor is</param>
-/// <param name="Attempt">0-based reconnect attempt (Connecting/Backoff)</param>
-/// <param name="RetryDue">when the next attempt starts (Backoff)</param>
-/// <param name="Detail">human-readable reason (ReadOnly, Unsupported, Backoff)</param>
-/// <param name="LastTransportError">most recent transport failure, if any</param>
-public sealed record SessionState(
-	SessionPhase Phase,
-	int Attempt = 0,
-	DateTimeOffset? RetryDue = null,
-	string? Detail = null,
-	BtError? LastTransportError = null);
+public sealed record SessionState(SessionPhase Phase, int Attempt = 0, string? Detail = null);
 
 public sealed record SupervisorOptions
 {
 	public static IReadOnlyList<TimeSpan> DefaultLadder { get; } =
-		[TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)];
+		[TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(5)];
 
 	public TimeProvider? Time { get; init; }
 
 	public IFrameTap? Tap { get; init; }
 
-	public ISafetyGate? Gate { get; init; }
+	public SafetyGate? Gate { get; init; }
 
 	public IRadioMonitor? Radio { get; init; }
 
 	public IDevicePresence? Presence { get; init; }
 
-	public IAdvertisementSource? Advertisements { get; init; }
-
 	public IReadOnlyList<TimeSpan> Ladder { get; init; } = DefaultLadder;
 
-	/// <summary>± fraction applied to every backoff delay.</summary>
 	public double JitterFraction { get; init; } = 0.2;
-
-	/// <summary>Returns [0,1); defaults to <see cref="Random.Shared"/>. Inject a constant for deterministic tests.</summary>
-	public Func<double>? JitterSource { get; init; }
-
-	public HandshakeOptions Handshake { get; init; } = new();
-
-	/// <summary>Runs after the handshake with the session already published (initial group refresh goes here).</summary>
-	public Func<ActiveSession, CancellationToken, Task>? SessionInitializer { get; init; }
 
 	public Action<string>? Log { get; init; }
 }
 
-/// <summary>
-/// Keeps one session alive: connect (ordered transports) → GaiaLink → handshake → ready → wait for loss → backoff
-/// ladder, with immediate retries on wake signals (radio on, presence, advertisement, manual).
-/// </summary>
+/// <summary>Connects, waits for the link to drop, and tries again with growing pauses. The headset, the radio or Connect cut a pause short.</summary>
 public sealed class ConnectionSupervisor : IActiveSessionProvider, IAsyncDisposable
 {
+	/// <summary>Headset signals this soon after an attempt are echoes of the attempt itself.</summary>
+	private static readonly TimeSpan MinWakeGap = TimeSpan.FromSeconds(10);
+
 	private readonly IReadOnlyList<ILinkTransport> _transports;
 	private readonly HeadsetStateStore _store;
 	private readonly SupervisorOptions _options;
 	private readonly TimeProvider _time;
-	private readonly ISafetyGate _gate;
+	private readonly SafetyGate _gate;
 	private readonly CancellationTokenSource _cts = new();
 	private readonly Lock _lock = new();
 	private DeviceIdentity? _target;
 	private SessionState _state = new(SessionPhase.Idle);
 	private ActiveSession? _current;
-	private GaiaLink? _currentLink;
+	private CancellationTokenSource? _attempt;
 	private TaskCompletionSource _wake = NewWake();
 	private int _pendingWake;
 	private volatile bool _paused;
-	private volatile bool _devMode;
 	private volatile bool _wasReady;
 	private Task? _loop;
+	private bool _targetConnected;
+	private DateTimeOffset _attemptEnded = DateTimeOffset.MinValue;
 
 	public ConnectionSupervisor(IReadOnlyList<ILinkTransport> transports, HeadsetStateStore store, SupervisorOptions? options = null)
 	{
-		ArgumentNullException.ThrowIfNull(transports);
-		ArgumentNullException.ThrowIfNull(store);
 		_transports = transports;
 		_store = store;
 		_options = options ?? new SupervisorOptions();
@@ -102,11 +80,6 @@ public sealed class ConnectionSupervisor : IActiveSessionProvider, IAsyncDisposa
 		{
 			presence.Changed += OnPresenceChanged;
 		}
-
-		if (_options.Advertisements is { } adverts)
-		{
-			adverts.Sighted += OnSighted;
-		}
 	}
 
 	public event EventHandler<SessionState>? StateChanged;
@@ -119,15 +92,12 @@ public sealed class ConnectionSupervisor : IActiveSessionProvider, IAsyncDisposa
 
 	public DeviceIdentity? Target => Volatile.Read(ref _target);
 
-	/// <summary>Sets the headset to keep connected and wakes the loop.</summary>
 	public void SetTarget(DeviceIdentity target)
 	{
-		ArgumentNullException.ThrowIfNull(target);
 		Volatile.Write(ref _target, target);
 		Connect();
 	}
 
-	/// <summary>Starts the supervision loop (idempotent).</summary>
 	public void Start()
 	{
 		lock (_lock)
@@ -136,30 +106,18 @@ public sealed class ConnectionSupervisor : IActiveSessionProvider, IAsyncDisposa
 		}
 	}
 
-	/// <summary>Manual connect: ends a pause or backoff and tries now. No effect while a session is up.</summary>
 	public void Connect()
 	{
 		_paused = false;
 		Wake();
 	}
 
-	/// <summary>Drops the current session and stays idle (no backoff retries) until a wake source or <see cref="Connect"/> fires.</summary>
 	public void PauseUntilWake()
 	{
 		_paused = true;
-		var link = Volatile.Read(ref _currentLink);
-		if (link is not null)
+		lock (_lock)
 		{
-			_ = link.DisposeAsync().AsTask();
-		}
-	}
-
-	public void SetDevMode(bool enabled)
-	{
-		_devMode = enabled;
-		if (Current is { } session)
-		{
-			session.Context.DevMode = enabled;
+			_ = _attempt?.CancelAsync();
 		}
 	}
 
@@ -173,11 +131,6 @@ public sealed class ConnectionSupervisor : IActiveSessionProvider, IAsyncDisposa
 		if (_options.Presence is { } presence)
 		{
 			presence.Changed -= OnPresenceChanged;
-		}
-
-		if (_options.Advertisements is { } adverts)
-		{
-			adverts.Sighted -= OnSighted;
 		}
 
 		await _cts.CancelAsync().ConfigureAwait(false);
@@ -224,15 +177,22 @@ public sealed class ConnectionSupervisor : IActiveSessionProvider, IAsyncDisposa
 
 	private void OnPresenceChanged(object? sender, DeviceIdentity device)
 	{
-		if (device.IsConnected && Target is { } target && target.Address == device.Address)
+		if (Target is not { } target || target.Address != device.Address)
 		{
-			Wake();
+			return;
+		}
+
+		var was = _targetConnected;
+		_targetConnected = device.IsConnected;
+		if (device.IsConnected && !was)
+		{
+			WakeForHeadset();
 		}
 	}
 
-	private void OnSighted(object? sender, AdvertisementSighting sighting)
+	private void WakeForHeadset()
 	{
-		if (Target is { } target && target.Address == sighting.Address)
+		if (State.Phase != SessionPhase.Connecting && _time.GetUtcNow() - _attemptEnded >= MinWakeGap)
 		{
 			Wake();
 		}
@@ -247,74 +207,96 @@ public sealed class ConnectionSupervisor : IActiveSessionProvider, IAsyncDisposa
 	private async Task RunAsync(CancellationToken ct)
 	{
 		var attempt = 0;
-		BtError? lastError = null;
-		try
+		while (!ct.IsCancellationRequested)
 		{
-			while (!ct.IsCancellationRequested)
+			var round = CancellationTokenSource.CreateLinkedTokenSource(ct);
+			lock (_lock)
 			{
-				Volatile.Write(ref _pendingWake, 0);
-				if (Target is null)
+				_attempt = round;
+			}
+
+			try
+			{
+				attempt = await RunRoundAsync(attempt, round.Token).ConfigureAwait(false);
+			}
+			catch (OperationCanceledException)
+			{
+				attempt = 0;
+			}
+			finally
+			{
+				lock (_lock)
 				{
-					Publish(new SessionState(SessionPhase.Idle, Detail: "No target device."));
-					await WaitWakeAsync(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
-					continue;
+					_attempt = null;
 				}
 
-				if (_options.Radio is { } radio && !await radio.IsOnAsync(ct).ConfigureAwait(false))
-				{
-					Publish(new SessionState(SessionPhase.RadioOff, Detail: "Bluetooth is off."));
-					await WaitWakeAsync(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
-					continue;
-				}
-
-				Publish(new SessionState(SessionPhase.Connecting, attempt, LastTransportError: lastError));
-				_wasReady = false;
-				string? failure = null;
-				try
-				{
-					await RunSessionAsync(Target, ct).ConfigureAwait(false);
-				}
-				catch (UnsupportedDeviceException ex)
-				{
-					Publish(new SessionState(SessionPhase.Unsupported, Detail: ex.Message));
-					await WaitWakeAsync(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
-					continue;
-				}
-				catch (Exception ex) when (ex is LinkException or TimeoutException or GaiaProtocolException or SafetyDeniedException
-					or GaiaDecodeException or InvalidOperationException or IOException)
-				{
-					failure = ex.Message;
-					if (ex is LinkException link)
-					{
-						lastError = link.Error;
-					}
-
-					_options.Log?.Invoke($"Session failed: {ex.Message}");
-				}
-
-				if (_paused)
-				{
-					Publish(new SessionState(SessionPhase.Idle, Detail: "Paused until the headset wakes."));
-					await WaitWakeAsync(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
-					_paused = false;
-					attempt = 0;
-					continue;
-				}
-
-				if (_wasReady)
-				{
-					attempt = 0;
-				}
-
-				var delay = NextDelay(attempt);
-				Publish(new SessionState(SessionPhase.Backoff, attempt, _time.GetUtcNow() + delay, failure ?? "Link lost.", lastError));
-				await WaitWakeAsync(delay, ct).ConfigureAwait(false);
-				attempt++;
+				round.Dispose();
 			}
 		}
-		catch (OperationCanceledException) when (ct.IsCancellationRequested)
+	}
+
+	private async Task<int> RunRoundAsync(int attempt, CancellationToken ct)
+	{
+		Volatile.Write(ref _pendingWake, 0);
+		if (_paused)
 		{
+			Publish(new SessionState(SessionPhase.Idle, Detail: "Connects when the headset wakes."));
+			if (_paused)
+			{
+				await WaitWakeAsync(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+				_paused = false;
+			}
+
+			return 0;
 		}
+
+		if (Target is null)
+		{
+			Publish(new SessionState(SessionPhase.Idle, Detail: "No target device."));
+			await WaitWakeAsync(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+			return attempt;
+		}
+
+		if (_options.Radio is { } radio && !await radio.IsOnAsync(ct).ConfigureAwait(false))
+		{
+			Publish(new SessionState(SessionPhase.RadioOff, Detail: "Bluetooth is off."));
+			await WaitWakeAsync(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+			return attempt;
+		}
+
+		Publish(new SessionState(SessionPhase.Connecting, attempt));
+		_wasReady = false;
+		string? failure = null;
+		try
+		{
+			await RunSessionAsync(Target, ct).ConfigureAwait(false);
+		}
+		catch (UnsupportedDeviceException ex)
+		{
+			Publish(new SessionState(SessionPhase.Unsupported, Detail: ex.Message));
+			await WaitWakeAsync(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+			return attempt;
+		}
+		catch (Exception ex) when (ex is LinkException or TimeoutException or GaiaProtocolException or SafetyDeniedException
+			or GaiaDecodeException or InvalidOperationException or IOException)
+		{
+			failure = ex.Message;
+			_options.Log?.Invoke($"Session failed: {ex.Message}");
+		}
+		finally
+		{
+			_attemptEnded = _time.GetUtcNow();
+		}
+
+		ct.ThrowIfCancellationRequested();
+		if (_wasReady)
+		{
+			attempt = 0;
+		}
+
+		var delay = NextDelay(attempt);
+		Publish(new SessionState(SessionPhase.Backoff, attempt, failure ?? "Link lost."));
+		return await WaitWakeAsync(delay, ct).ConfigureAwait(false) ? 0 : attempt + 1;
 	}
 
 	private TimeSpan NextDelay(int attempt)
@@ -322,18 +304,19 @@ public sealed class ConnectionSupervisor : IActiveSessionProvider, IAsyncDisposa
 		var ladder = _options.Ladder;
 		var baseDelay = ladder[Math.Min(attempt, ladder.Count - 1)];
 #pragma warning disable CA5394 // jitter only spreads reconnect attempts
-		var r = _options.JitterSource?.Invoke() ?? Random.Shared.NextDouble();
+		var r = Random.Shared.NextDouble();
 #pragma warning restore CA5394
 		var factor = 1 + (_options.JitterFraction * ((2 * r) - 1));
 		return TimeSpan.FromTicks((long)(baseDelay.Ticks * factor));
 	}
 
-	private async Task WaitWakeAsync(TimeSpan delay, CancellationToken ct)
+	/// <summary>False when the delay ran out.</summary>
+	private async Task<bool> WaitWakeAsync(TimeSpan delay, CancellationToken ct)
 	{
 		var wake = Volatile.Read(ref _wake);
 		if (Interlocked.Exchange(ref _pendingWake, 0) != 0)
 		{
-			return;
+			return true;
 		}
 
 		using var timerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -344,6 +327,7 @@ public sealed class ConnectionSupervisor : IActiveSessionProvider, IAsyncDisposa
 		await timerCts.CancelAsync().ConfigureAwait(false);
 		Volatile.Write(ref _pendingWake, 0);
 		ct.ThrowIfCancellationRequested();
+		return wake.Task.IsCompleted;
 	}
 
 	private async Task<(ILinkConnection Connection, ILinkTransport Transport)> ConnectAnyAsync(DeviceIdentity target, CancellationToken ct)
@@ -374,27 +358,21 @@ public sealed class ConnectionSupervisor : IActiveSessionProvider, IAsyncDisposa
 	{
 		var (connection, transport) = await ConnectAnyAsync(target, ct).ConfigureAwait(false);
 		var link = new GaiaLink(connection, transport.Framing, _options.Tap);
-		Volatile.Write(ref _currentLink, link);
 		CommandPipeline? pipeline = null;
 		NotificationHub? hub = null;
 		IDisposable? subscription = null;
 		try
 		{
-			var context = new SessionContext { DevMode = _devMode };
+			var context = new SessionContext();
 			pipeline = new CommandPipeline(link, _gate, context, _time, _options.Log);
 			hub = new NotificationHub(pipeline, _options.Log);
 			subscription = _store.Attach(hub);
 
-			var info = await new Handshake(pipeline, hub, context, _options.Handshake, _options.Log)
+			var info = await new Handshake(pipeline, hub, context, _gate.Developer, _options.Log)
 				.RunAsync(transport.Id, ct).ConfigureAwait(false);
 			_store.SetSession(info);
-			var session = new ActiveSession(pipeline, hub, context, info);
+			var session = new ActiveSession(pipeline, hub, info);
 			Volatile.Write(ref _current, session);
-			if (_options.SessionInitializer is { } initialize)
-			{
-				await initialize(session, ct).ConfigureAwait(false);
-			}
-
 			_wasReady = true;
 			Publish(info.Trust == TrustTier.Unknown
 				? new SessionState(SessionPhase.ReadOnly, Detail: "Firmware not verified: read-only.")
@@ -406,7 +384,6 @@ public sealed class ConnectionSupervisor : IActiveSessionProvider, IAsyncDisposa
 		finally
 		{
 			Volatile.Write(ref _current, null);
-			Volatile.Write(ref _currentLink, null);
 			subscription?.Dispose();
 			hub?.Detach();
 			_store.Reset();

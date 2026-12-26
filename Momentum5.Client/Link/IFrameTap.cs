@@ -2,7 +2,6 @@ using Momentum5.Protocol;
 
 namespace Momentum5.Client;
 
-/// <summary>Observes every frame crossing the link (TX before the write, RX after deframing).</summary>
 public interface IFrameTap
 {
 	void Record(FrameDirection direction, string transportId, GaiaFrame frame);

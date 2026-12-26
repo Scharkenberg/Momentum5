@@ -12,18 +12,17 @@ using Momentum5.Transport.Rfcomm;
 
 namespace Momentum5.App.Services;
 
-/// <summary>Composition root (manual, no Generic Host): one supervised headset session shared by every page.</summary>
 public sealed class AppServices : IAsyncDisposable
 {
 	private static readonly DeviceIdentity SimDevice = new(0xA1B2C3D4E5F6, "M5 Simulator", null, true, true);
 
 	private readonly ClassicPresence? _presence;
-	private readonly AdvertisementPresence? _adverts;
 	private readonly BluetoothRadioMonitor? _radio;
 	private readonly JsonlFrameTap _tap;
 	private readonly IFrameTap _taps;
 	private readonly AppSettingsStore _settingsStore = new();
 	private readonly Lock _settingsGate = new();
+	private readonly SemaphoreSlim _soundGate = new(1, 1);
 	private volatile bool _wakeEnabled;
 	private ActiveSession? _refreshedSession;
 
@@ -34,9 +33,11 @@ public sealed class AppServices : IAsyncDisposable
 		Current = _settingsStore.Load();
 		_wakeEnabled = Current.AutoConnect;
 		Store = new HeadsetStateStore();
-		_tap = new JsonlFrameTap();
+		_tap = new JsonlFrameTap(keepFiles: 30);
 		Trace = new InMemoryTap();
-		_taps = new CompositeFrameTap(_tap, Trace);
+		var lowLatencyLog = new LowLatencyLog();
+		_taps = new CompositeFrameTap(_tap, Trace, lowLatencyLog);
+		var gate = new SafetyGate(() => Current.LowLatencyAllowed, () => Current.DevModeUnlocked);
 
 		ILinkTransport transport;
 		SupervisorOptions options;
@@ -46,29 +47,69 @@ public sealed class AppServices : IAsyncDisposable
 			Fake = new FakeM5();
 			Fake.Attach(loopback);
 			transport = loopback;
-			options = new SupervisorOptions { Tap = _taps, Log = Shell.AppLog.StaticWrite };
+			options = new SupervisorOptions { Tap = _taps, Gate = gate, Log = AppLog.Write };
 		}
 		else
 		{
 			_presence = new ClassicPresence();
-			_adverts = new AdvertisementPresence();
 			_radio = new BluetoothRadioMonitor();
-			_presence.Changed += (_, _) => PairedDevicesChanged?.Invoke(this, EventArgs.Empty);
+			_windowsBatteryTimer = new Timer(_ => ReadWindowsBattery(), null, Timeout.Infinite, Timeout.Infinite);
+			_presence.Changed += (_, _) =>
+			{
+				PairedDevicesChanged?.Invoke(this, EventArgs.Empty);
+				_windowsBatteryTimer.Change(1000, Timeout.Infinite);
+			};
+			PhaseChanged += (_, _) => _windowsBatteryTimer.Change(1000, Timeout.Infinite);
 			transport = new RfcommGaiaTransport(OnUiThreadAsync);
 			options = new SupervisorOptions
 			{
 				Tap = _taps,
-				Log = Shell.AppLog.StaticWrite,
-				Radio = new GatedRadio(_radio, () => _wakeEnabled),
-				Presence = new GatedPresence(_presence, () => _wakeEnabled),
-				Advertisements = new GatedAdvertisements(_adverts, () => _wakeEnabled),
+				Gate = gate,
+				Log = AppLog.Write,
+				Radio = new GatedRadio(_radio, MayWake),
+				Presence = new GatedPresence(_presence, MayWake),
 			};
 		}
 
-		Supervisor = new ConnectionSupervisor([transport], Store, options);
-		Settings = new SettingService(Supervisor, Store);
+		Supervisor = new ConnectionSupervisor((ILinkTransport[])[transport], Store, options);
+		Settings = new SettingService(Supervisor, Store, AppLog.Write);
+		LowLatency = new LowLatencyMode(Supervisor, Settings, Store, lowLatencyLog, () => Current, change => UpdateSettings(change));
+		LowLatency.QualityChanged += (_, _) => MarkRestartNeeded();
+		new ConnectionLog(simulate ? "app-sim" : "app").Attach(Supervisor, Store);
 		Supervisor.StateChanged += OnSupervisorState;
 	}
+
+	private readonly Timer? _windowsBatteryTimer;
+
+	/// <summary>The level Windows knows while the headset plays to this PC without a connection to the app.</summary>
+	public int? WindowsBattery { get; private set; }
+
+	public event EventHandler? WindowsBatteryChanged;
+
+	private void ReadWindowsBattery()
+	{
+		var level = !IsConnected && _presence!.TargetConnected && Supervisor.Target is { } t ? Transport.Rfcomm.WindowsBattery.Read(t.Address) : null;
+		if (level is not null)
+		{
+			_windowsBatteryTimer!.Change(TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan);
+		}
+
+		if (level != WindowsBattery)
+		{
+			WindowsBattery = level;
+			WindowsBatteryChanged?.Invoke(this, EventArgs.Empty);
+		}
+	}
+
+	private readonly CancellationTokenSource _exit = new();
+
+	private Task<ControlResult> RunControlAsync(string[] args, CancellationToken ct) => ControlCommands.RunAsync(
+		args,
+		() => Task.FromResult(new Headset(Supervisor.Current ?? throw new CommandException(1, "Momentum5 isn't connected to the headset."), Settings, Store)),
+		ct);
+
+	/// <summary>Automatic connecting is on, or a connection the user asked for was lost.</summary>
+	private bool MayWake() => _wakeEnabled || Supervisor is { State.Phase: SessionPhase.Backoff or SessionPhase.RadioOff };
 
 	public IUiDispatcher Ui { get; }
 
@@ -82,10 +123,16 @@ public sealed class AppServices : IAsyncDisposable
 
 	public SettingService Settings { get; }
 
-	public InMemoryTap Trace { get; }
+	public LowLatencyMode LowLatency { get; }
 
-	/// <summary>BLE advertisement watcher (null in the simulator).</summary>
-	public AdvertisementPresence? Adverts => _adverts;
+	/// <summary>The session in which an audio quality setting was changed; such a change takes effect after a restart.</summary>
+	private ActiveSession? _qualityChangedIn;
+
+	public event EventHandler? RestartNeededChanged;
+
+	public bool RestartNeeded => _qualityChangedIn is not null && ReferenceEquals(_qualityChangedIn, Supervisor.Current);
+
+	public InMemoryTap Trace { get; }
 
 	public AppSettings Current { get; private set; }
 
@@ -99,8 +146,16 @@ public sealed class AppServices : IAsyncDisposable
 
 	public void ReportError(string message) => Ui.Post(() => ErrorRaised?.Invoke(message));
 
+	public void ReportError(string what, Exception ex)
+	{
+		AppLog.Write($"{what} {ex}");
+		ReportError($"{what} {ErrorText.For(ex)}");
+	}
+
 	public async Task StartAsync(CancellationToken ct = default)
 	{
+		_ = ControlPipe.ServeAsync(Simulated, RunControlAsync, _exit.Token);
+		await RestoreSoundAsync().ConfigureAwait(true);
 		DeviceIdentity? target;
 		if (Simulated)
 		{
@@ -109,7 +164,6 @@ public sealed class AppServices : IAsyncDisposable
 		else
 		{
 			_presence!.Start();
-			_adverts!.StartWatching();
 			target = await PickTargetAsync(ct).ConfigureAwait(true);
 		}
 
@@ -124,79 +178,194 @@ public sealed class AppServices : IAsyncDisposable
 		}
 	}
 
+	/// <summary>False after Disconnect and without automatic connecting: then only Connect brings the headset back.</summary>
+	public bool WakesUp => _wakeEnabled;
+
 	public async Task<IReadOnlyList<DeviceIdentity>> GetPairedAsync(CancellationToken ct = default)
 	{
 		if (Simulated)
 		{
-			return [SimDevice];
+			return (DeviceIdentity[])[SimDevice with { IsConnected = Supervisor.State.Phase is SessionPhase.Ready or SessionPhase.ReadOnly }];
 		}
 
 		return await _presence!.GetPairedAsync(ct).ConfigureAwait(true);
 	}
 
-	/// <summary>Makes <paramref name="device"/> the headset to keep connected (does not connect by itself).</summary>
-	public async Task SelectDeviceAsync(DeviceIdentity device, CancellationToken ct = default)
+	public void MarkRestartNeeded()
 	{
-		ArgumentNullException.ThrowIfNull(device);
-		_wakeEnabled = Current.AutoConnect;
-		await ApplyTargetAsync(device, persist: true, ct).ConfigureAwait(true);
+		_qualityChangedIn = Supervisor.Current;
+		Ui.Post(() => RestartNeededChanged?.Invoke(this, EventArgs.Empty));
 	}
 
-	public void Connect() => _ = ConnectCoreAsync();
+	public async Task RestartHeadsetAsync()
+	{
+		if (Supervisor.Current is not { } session)
+		{
+			return;
+		}
+
+		var changedIn = _qualityChangedIn;
+		_qualityChangedIn = null;
+		RestartNeededChanged?.Invoke(this, EventArgs.Empty);
+		try
+		{
+			await HeadsetActions.RestartAsync(session, CancellationToken.None).ConfigureAwait(true);
+		}
+		catch (Exception ex) when (ex is not OperationCanceledException)
+		{
+			_qualityChangedIn = changedIn;
+			RestartNeededChanged?.Invoke(this, EventArgs.Empty);
+			ReportError("Couldn't restart the headset.", ex);
+		}
+	}
+
+	private readonly Lock _phaseGate = new();
+	private SessionPhase? _requested;
+	private CancellationTokenSource _connect = new();
+
+	/// <summary>A click on Connect or Disconnect shows here at once, before the supervisor gets there.</summary>
+	public SessionPhase Phase => _requested ?? Supervisor.State.Phase;
+
+	public bool IsConnected => Phase is SessionPhase.Ready or SessionPhase.ReadOnly;
+
+	public event EventHandler? PhaseChanged;
+
+	private void Request(SessionPhase phase)
+	{
+		lock (_phaseGate)
+		{
+			_requested = phase;
+		}
+
+		PhaseChanged?.Invoke(this, EventArgs.Empty);
+	}
+
+	public void ToggleConnection()
+	{
+		if (IsConnected || Phase == SessionPhase.Connecting)
+		{
+			Disconnect();
+		}
+		else
+		{
+			Connect();
+		}
+	}
+
+	public void Connect(DeviceIdentity? device = null)
+	{
+		device ??= Supervisor.Target;
+		if (device is null || (IsConnected && device.Address == Supervisor.Target?.Address))
+		{
+			return;
+		}
+
+		_connect.Cancel();
+		_connect = new CancellationTokenSource();
+		if (IsConnected)
+		{
+			Supervisor.PauseUntilWake(); // another headset
+		}
+
+		Request(SessionPhase.Connecting);
+		_ = ConnectCoreAsync(device, _connect.Token);
+	}
 
 	/// <summary>Drops the RFCOMM link and switches the Windows audio profiles off (the only way to really disconnect on Windows).</summary>
 	public void Disconnect()
 	{
+		_connect.Cancel();
 		_wakeEnabled = false;
 		Supervisor.PauseUntilWake();
-		if (!Simulated && Supervisor.Target is { } t)
+		Request(SessionPhase.Idle);
+		if (Supervisor.Target is { } t)
 		{
-			_ = Task.Run(() =>
-			{
-				if (!WindowsAudioLink.SetEnabled(t.Address, false, out var detail))
-				{
-					ReportError($"Windows audio disconnect failed: {detail}");
-				}
-			});
+			_ = SwitchSoundAsync(t.Address, false);
 		}
 	}
 
-	private async Task ConnectCoreAsync()
+	/// <summary>One change at a time, so a quick Disconnect, Connect or exit can't overtake the one before.</summary>
+	private async Task SwitchSoundAsync(ulong address, bool on, bool quiet = false)
 	{
-		if (!Simulated && Supervisor.Target is { } t)
+		await _soundGate.WaitAsync().ConfigureAwait(false);
+		try
 		{
-			await Task.Run(() =>
+			if (!on)
 			{
-				if (!WindowsAudioLink.SetEnabled(t.Address, true, out var detail))
-				{
-					ReportError($"Windows audio reconnect failed: {detail}");
-				}
-			}).ConfigureAwait(true);
-		}
-
-		_wakeEnabled = Current.AutoConnect;
-		Supervisor.Start();
-
-		// Windows needs a moment to bring the profiles back up; a connect attempt too early fails and used to need a second tap.
-		await Task.Delay(Simulated ? 0 : 1500).ConfigureAwait(true);
-		for (var attempt = 0; attempt < 5; attempt++)
-		{
-			Supervisor.Connect();
-			for (var i = 0; i < 16; i++)
-			{
-				if (Supervisor.State.Phase is SessionPhase.Ready or SessionPhase.ReadOnly)
-				{
-					return;
-				}
-
-				await Task.Delay(250).ConfigureAwait(true);
+				UpdateSettings(s => s with { SoundOff = (ulong[])[.. s.SoundOff.Where(a => a != address), address] }, notify: false);
 			}
+
+			var detail = "simulated";
+			var ok = Simulated || await Task.Run(() => WindowsAudioLink.SetEnabled(address, on, out detail)).ConfigureAwait(false);
+			AppLog.Write($"Windows sound {(on ? "on" : "off")}: {(ok ? "ok" : "failed")} ({detail})");
+			if (ok && on)
+			{
+				UpdateSettings(s => s with { SoundOff = (ulong[])[.. s.SoundOff.Where(a => a != address)] }, notify: false);
+			}
+			else if (!ok && !quiet)
+			{
+				ReportError($"Windows couldn't {(on ? "connect" : "disconnect")} the sound. {detail}");
+			}
+		}
+		finally
+		{
+			_soundGate.Release();
+		}
+	}
+
+	/// <summary>Gives Windows its audio back after Disconnect, so the headset also works without this app.</summary>
+	private async Task RestoreSoundAsync()
+	{
+		await _soundGate.WaitAsync().ConfigureAwait(true);
+		_soundGate.Release();
+		foreach (var address in Current.SoundOff)
+		{
+			await SwitchSoundAsync(address, true, quiet: true).ConfigureAwait(true);
+		}
+	}
+
+	private async Task ConnectCoreAsync(DeviceIdentity device, CancellationToken ct)
+	{
+		try
+		{
+			// Only when the Windows profiles are off do they have to come up first (3 s); the headset is connected again right after.
+			if (Current.SoundOff.Contains(device.Address) || (!Simulated && !await Task.Run(() => WindowsAudioLink.IsEnabled(device.Address), ct).ConfigureAwait(true)))
+			{
+				await SwitchSoundAsync(device.Address, true).ConfigureAwait(true);
+			}
+
+			ct.ThrowIfCancellationRequested();
+			_wakeEnabled = Current.AutoConnect;
+			Supervisor.Start();
+			if (Supervisor.Target?.Address == device.Address)
+			{
+				Supervisor.Connect();
+			}
+			else
+			{
+				await ApplyTargetAsync(device, persist: true, ct).ConfigureAwait(true);
+			}
+		}
+		catch (OperationCanceledException)
+		{
+			// Disconnect or another Connect took over.
+		}
+		catch (Exception ex)
+		{
+			lock (_phaseGate)
+			{
+				_requested = null;
+			}
+
+			PhaseChanged?.Invoke(this, EventArgs.Empty);
+			ReportError("Couldn't connect.", ex);
 		}
 	}
 
 	/// <summary>Forgets only this app's association (last device); Windows pairing is untouched.</summary>
 	public void ForgetAssociation()
 	{
+		_connect.Cancel();
 		_wakeEnabled = false;
 		Supervisor.PauseUntilWake();
 		UpdateSettings(s => s with { LastDeviceAddress = null });
@@ -208,19 +377,37 @@ public sealed class AppServices : IAsyncDisposable
 		UpdateSettings(s => s with { AutoConnect = value });
 	}
 
-	/// <param name="notify">False for high-frequency bookkeeping (window placement) that nothing needs to react to.</param>
 	public void UpdateSettings(Func<AppSettings, AppSettings> change, bool notify = true)
 	{
-		ArgumentNullException.ThrowIfNull(change);
 		lock (_settingsGate)
 		{
-			Current = change(Current);
-			_settingsStore.Save(Current);
+			var next = change(Current);
+			if (next == Current)
+			{
+				return;
+			}
+
+			Current = next;
+			_saving = _saving.ContinueWith(_ => Save(next), TaskScheduler.Default);
 		}
 
 		if (notify)
 		{
 			Ui.Post(() => SettingsChanged?.Invoke(this, EventArgs.Empty));
+		}
+	}
+
+	private Task _saving = Task.CompletedTask;
+
+	private void Save(AppSettings settings)
+	{
+		try
+		{
+			_settingsStore.Save(settings);
+		}
+		catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+		{
+			ReportError("Couldn't save the settings.", ex);
 		}
 	}
 
@@ -232,9 +419,23 @@ public sealed class AppServices : IAsyncDisposable
 
 	public async ValueTask DisposeAsync()
 	{
+		_exit.Cancel();
+		_connect.Cancel();
+		_windowsBatteryTimer?.Dispose();
 		await Supervisor.DisposeAsync().ConfigureAwait(false);
+		try
+		{
+			await RestoreSoundAsync().WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+		}
+		catch (TimeoutException)
+		{
+			// Still saved in SoundOff; the next start tries again.
+		}
+
+		await _saving.ConfigureAwait(false);
+		LowLatency.Dispose();
+		_devicesTimer?.Dispose();
 		_presence?.Dispose();
-		_adverts?.Dispose();
 		_radio?.Dispose();
 		await _tap.DisposeAsync().ConfigureAwait(false);
 	}
@@ -255,7 +456,7 @@ public sealed class AppServices : IAsyncDisposable
 				return fromCli;
 			}
 
-			// Users rename the headset (e.g. "Joe's Vibe Cans"), so the name is only a hint.
+			// The user can rename the headset, so the name is only a hint.
 			if (paired.FirstOrDefault(d => d.Name?.Contains("MOMENTUM", StringComparison.OrdinalIgnoreCase) == true) is { } byName)
 			{
 				return byName;
@@ -266,7 +467,7 @@ public sealed class AppServices : IAsyncDisposable
 		}
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{
-			ReportError($"Could not list paired devices: {ex.Message}");
+			ReportError("Couldn't list the paired devices.", ex);
 			return null;
 		}
 	}
@@ -291,24 +492,73 @@ public sealed class AppServices : IAsyncDisposable
 		}
 	}
 
+	private readonly Lock _devicesGate = new();
+	private Task<MultipointTable>? _devices;
+	private Timer? _devicesTimer;
+
+	public event EventHandler? DevicesChanged;
+
+	public async Task<MultipointTable?> GetDevicesAsync()
+	{
+		if (Supervisor.Current is not { } session)
+		{
+			return null;
+		}
+
+		Task<MultipointTable> read;
+		lock (_devicesGate)
+		{
+			if (_devices is null || _devices.IsFaulted || _devices.IsCanceled)
+			{
+				_devices = MultipointReader.ReadAsync(session, CancellationToken.None);
+			}
+
+			read = _devices;
+		}
+
+		return await read.ConfigureAwait(true);
+	}
+
+	private void WatchDevices(ActiveSession session)
+	{
+		lock (_devicesGate)
+		{
+			_devices = null;
+			_devicesTimer ??= new Timer(_ => DevicesChanged?.Invoke(this, EventArgs.Empty), null, Timeout.Infinite, Timeout.Infinite);
+		}
+
+		session.Pipeline.Unsolicited += (_, frame) =>
+		{
+			// 14xx = connections; one change arrives as several pushes.
+			if (frame.Vendor == Protocol.GaiaVendor.Sennheiser && (frame.Command & 0xFF00) == 0x1400)
+			{
+				lock (_devicesGate)
+				{
+					_devices = null;
+				}
+
+				_devicesTimer!.Change(300, Timeout.Infinite);
+			}
+		};
+	}
+
 	private async Task ApplyTargetAsync(DeviceIdentity target, bool persist, CancellationToken ct)
 	{
 		Supervisor.SetTarget(target);
-		if (_presence is not null && _adverts is not null)
+		if (_presence is not null)
 		{
 			_presence.TargetAddress = target.Address;
-			_adverts.TargetAddress = target.Address;
 			try
 			{
 				await _presence.WatchTargetAsync(target.Address, ct).ConfigureAwait(true);
 			}
 			catch (Exception ex) when (ex is not OperationCanceledException)
 			{
-				ReportError($"Presence watch failed: {ex.Message}");
+				ReportError("Couldn't watch for the headset.", ex);
 			}
 		}
 
-		if (persist && !Simulated)
+		if (persist && !Simulated && Current.LastDeviceAddress != target.Address)
 		{
 			UpdateSettings(s => s with { LastDeviceAddress = target.Address });
 		}
@@ -316,18 +566,30 @@ public sealed class AppServices : IAsyncDisposable
 
 	private void OnSupervisorState(object? sender, SessionState state)
 	{
+		lock (_phaseGate)
+		{
+			// Reached. An Idle on the way to Connecting (switching headsets) is not the answer to Connect.
+			if (_requested == SessionPhase.Idle || state.Phase != SessionPhase.Idle)
+			{
+				_requested = null;
+			}
+		}
+
+		PhaseChanged?.Invoke(this, EventArgs.Empty);
 		if (state.Phase is SessionPhase.Ready or SessionPhase.ReadOnly && Supervisor.Current is { } active && !ReferenceEquals(active, _refreshedSession))
 		{
 			_refreshedSession = active;
+			WatchDevices(active);
 			_ = Task.Run(async () =>
 			{
 				try
 				{
 					await Settings.RefreshAllAsync(CancellationToken.None).ConfigureAwait(false);
+					await LowLatency.OnConnectedAsync(CancellationToken.None).ConfigureAwait(false);
 				}
 				catch (Exception ex) when (ex is not OperationCanceledException)
 				{
-					ReportError($"Initial read failed: {ex.Message}");
+					ReportError("Couldn't read the headset.", ex);
 				}
 			});
 		}

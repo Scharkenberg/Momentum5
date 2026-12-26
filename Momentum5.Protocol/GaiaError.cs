@@ -20,10 +20,8 @@ public sealed class GaiaProtocolException : Exception
 
 	public GaiaVendor Vendor { get; }
 
-	/// <summary>Base (command-typed) word that was rejected.</summary>
 	public ushort Command { get; }
 
-	/// <summary>Raw reason byte (unknown values preserved).</summary>
 	public byte Reason { get; }
 
 	public GaiaErrorReason? KnownReason => Enum.IsDefined((GaiaErrorReason)Reason) ? (GaiaErrorReason)Reason : null;
@@ -37,7 +35,6 @@ public sealed class GaiaProtocolException : Exception
 		_ => "unknown reason",
 	};
 
-	/// <summary>Builds the exception from an error-typed frame; null when the frame is not an error.</summary>
 	public static GaiaProtocolException? FromFrame(GaiaFrame frame)
 	{
 		var (baseCommand, kind) = frame.Classify();

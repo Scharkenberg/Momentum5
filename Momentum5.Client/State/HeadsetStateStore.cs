@@ -2,7 +2,6 @@ using Momentum5.Core.Settings;
 
 namespace Momentum5.Client;
 
-/// <summary>Atomically swapped immutable <see cref="HeadsetSnapshot"/>; <see cref="Changed"/> fires after the swap.</summary>
 public sealed class HeadsetStateStore : IHeadsetState
 {
 	private HeadsetSnapshot _current = HeadsetSnapshot.Empty;
@@ -13,24 +12,19 @@ public sealed class HeadsetStateStore : IHeadsetState
 
 	public void Apply<T>(SettingKey<T> key, T value)
 	{
-		ArgumentNullException.ThrowIfNull(key);
 		Apply(key.Name, key.Index, value);
 	}
 
-	/// <summary>Sets (or, for null, removes) one value.</summary>
-	public void Apply(string name, int index, object? value) => Update(s => s.WithValue(name, index, value));
+	public void Apply(string name, int index, object? value) => Update(s => Equals(s.ValueOf(name, index), value) ? s : s.WithValue(name, index, value));
 
 	public void Remove(string name, int index) => Apply(name, index, null);
 
 	public void SetSession(SessionInfo? session) => Update(s => s.WithSession(session));
 
-	/// <summary>Disconnect: forget all values, keep the last session marker.</summary>
 	public void Reset() => Update(s => HeadsetSnapshot.Empty.WithSession(s.Session));
 
-	/// <summary>Mirrors pushes from <paramref name="hub"/> into the store until the returned handle is disposed.</summary>
 	public IDisposable Attach(NotificationHub hub)
 	{
-		ArgumentNullException.ThrowIfNull(hub);
 		return new Subscription(this, hub);
 	}
 
@@ -41,6 +35,11 @@ public sealed class HeadsetStateStore : IHeadsetState
 		{
 			var seen = Volatile.Read(ref _current);
 			next = change(seen);
+			if (ReferenceEquals(next, seen))
+			{
+				return;
+			}
+
 			if (ReferenceEquals(Interlocked.CompareExchange(ref _current, next, seen), seen))
 			{
 				break;

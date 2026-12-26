@@ -14,10 +14,7 @@ internal sealed partial class TapJsonContext : JsonSerializerContext
 {
 }
 
-/// <summary>
-/// Frames as JSON lines in <c>frames-yyyyMMdd[-NN].jsonl</c>. Bounded queue (oldest dropped, counted), background writer,
-/// flush after every drained batch, rotation at <c>maxFileBytes</c>, newest <c>keepFiles</c> files kept.
-/// </summary>
+/// <summary>Frames as JSON lines in logs/frames-yyyyMMdd[-NN].jsonl.</summary>
 public sealed class JsonlFrameTap : IFrameTap, IAsyncDisposable
 {
 	public const long DefaultMaxFileBytes = 10L * 1024 * 1024;
@@ -30,7 +27,6 @@ public sealed class JsonlFrameTap : IFrameTap, IAsyncDisposable
 	private readonly int _keepFiles;
 	private readonly Channel<Entry> _channel;
 	private readonly Task _writer;
-	private long _dropped;
 
 	public JsonlFrameTap(string? directory = null, TimeProvider? time = null, long maxFileBytes = DefaultMaxFileBytes, int keepFiles = DefaultKeepFiles)
 	{
@@ -39,20 +35,15 @@ public sealed class JsonlFrameTap : IFrameTap, IAsyncDisposable
 		_maxFileBytes = maxFileBytes;
 		_keepFiles = Math.Max(1, keepFiles);
 		_channel = Channel.CreateBounded<Entry>(
-			new BoundedChannelOptions(QueueCapacity) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true },
-			_ => Interlocked.Increment(ref _dropped));
+			new BoundedChannelOptions(QueueCapacity) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
 		_writer = Task.Run(WriteLoopAsync);
 	}
 
-	public static string DefaultDirectory { get; } = Path.Combine(
-		Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Momentum5", "logs");
-
-	public long DroppedCount => Interlocked.Read(ref _dropped);
+	public static string DefaultDirectory => Path.Combine(ClientPaths.AppData, "logs");
 
 	public void Record(FrameDirection direction, string transportId, GaiaFrame frame) =>
 		_channel.Writer.TryWrite(new Entry(_time.GetUtcNow(), direction, transportId, frame));
 
-	/// <summary>Drains the queue, flushes and closes the file.</summary>
 	public async ValueTask DisposeAsync()
 	{
 		_channel.Writer.TryComplete();

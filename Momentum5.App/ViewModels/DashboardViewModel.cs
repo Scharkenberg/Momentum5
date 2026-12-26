@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,19 +9,12 @@ using Momentum5.Core.Settings;
 
 namespace Momentum5.App.ViewModels;
 
-public sealed class DashboardViewModel : ViewModelBase
+public sealed partial class DashboardViewModel : ViewModelBase
 {
 	private readonly AppServices _services;
 	private int _batteryPercent;
 	private bool _hasBattery;
-	private string _chargingText = string.Empty;
-	private string _model = "—";
-	private string _firmware = "—";
-	private string _serial = "—";
 	private string? _trustMessage;
-	private string _codecText = "—";
-	private string _sampleRateText = "—";
-	private string _transportText = "—";
 	private bool _showGuidance;
 	private string _headsetName = "No headset";
 	private string _connectedText = string.Empty;
@@ -33,18 +25,17 @@ public sealed class DashboardViewModel : ViewModelBase
 	{
 		_services = services;
 		Noise = new NoiseViewModel(services);
-		Immersive = new SettingViewModel<bool>(Keys.ImmersiveAudio, services.Settings, services.Store, services.Ui, services.ReportError);
-		BassBoost = new SettingViewModel<bool>(Keys.BassBoost, services.Settings, services.Store, services.Ui, services.ReportError);
-		Immersive.PropertyChanged += (_, e) =>
-		{
-			if (e.PropertyName == nameof(Immersive.Value))
-			{
-				OnPropertyChanged(nameof(ImmersiveIndex));
-			}
-		};
+		Immersive = new SettingViewModel<bool>(Keys.ImmersiveAudio, services.Settings, services.Store, services.Ui, services.ReportError) { Before = on => SoundRules.BeforeImmersiveAsync(services, on) };
+		BassBoost = new SettingViewModel<bool>(Keys.BassBoost, services.Settings, services.Store, services.Ui, services.ReportError) { Before = on => SoundRules.BeforeBassAsync(services, on) };
 		Status = new ConnectionStatusViewModel(services);
+		Status.PropertyChanged += (_, _) =>
+		{
+			OnPropertyChanged(nameof(StateText));
+			OnPropertyChanged(nameof(ConnectText));
+		};
 		services.Supervisor.StateChanged += OnSupervisorState;
-		services.SettingsChanged += OnSettingsChanged;
+		services.DevicesChanged += OnDevices;
+		services.WindowsBatteryChanged += OnWindowsBattery;
 		OnStateChanged(services.Store.Current);
 		if (services.Supervisor.State.Phase is SessionPhase.Ready or SessionPhase.ReadOnly)
 		{
@@ -58,29 +49,15 @@ public sealed class DashboardViewModel : ViewModelBase
 
 	public SettingViewModel<bool> BassBoost { get; }
 
-	/// <summary>0 = On, 1 = Off (display order of the official app).</summary>
-	public int ImmersiveIndex
-	{
-		get => Immersive.Value ? 0 : 1;
-		set => Immersive.Value = value == 0;
-	}
-
-	/// <summary>Model line under the name; empty when the headset has no custom name.</summary>
-	public string SubtitleText => string.Equals(_headsetName, Model, StringComparison.Ordinal) ? string.Empty : Model;
-
 	public string HeadsetName
 	{
 		get => _headsetName;
 		private set
 		{
-			if (SetProperty(ref _headsetName, value))
-			{
-				OnPropertyChanged(nameof(SubtitleText));
-			}
+			SetProperty(ref _headsetName, value);
 		}
 	}
 
-	/// <summary>Connected devices as the headset reports them (numbered, like the official app).</summary>
 	public string ConnectedText
 	{
 		get => _connectedText;
@@ -107,66 +84,21 @@ public sealed class DashboardViewModel : ViewModelBase
 		}
 	}
 
-	public string BatteryText => _hasBattery ? $"{_batteryPercent} %" : "—";
+	public string BatteryText => _hasBattery ? $"{_batteryPercent}%" : string.Empty;
 
 	private ChargingState? _charging;
 
 	public bool IsCharging => _charging == ChargingState.Charging;
 
-	/// <summary>Segoe Fluent battery glyph for the level; the charging variants carry a bolt.</summary>
-	public string BatteryGlyph
-	{
-		get
-		{
-			if (!_hasBattery)
-			{
-				return "\uE850";
-			}
+	public string BatteryLine => _charging switch { ChargingState.Charging => $"{BatteryText}, charging", ChargingState.Full => $"{BatteryText}, full", _ => BatteryText };
 
-			var level = Math.Clamp(_batteryPercent / 10, 0, 10);
-			if (_charging == ChargingState.Charging)
-			{
-				return level >= 10 ? "\uE83E" : ((char)(0xE85A + level)).ToString();
-			}
+	/// <summary>Empty while connected: the battery and the Disconnect button already say so.</summary>
+	public string StateText => Status.Phase == SessionPhase.Ready ? string.Empty : Status.PhaseText;
 
-			return level >= 10 ? "\uE83F" : ((char)(0xE850 + level)).ToString();
-		}
-	}
+	public string ConnectText => Status.Phase switch { SessionPhase.Ready or SessionPhase.ReadOnly => "Disconnect", SessionPhase.Connecting => "Cancel", _ => "Connect" };
 
-	/// <summary>"85 % · Charging" (or just the percentage when the state is unknown).</summary>
-	public string BatteryLine => ChargingText.Length > 0 && _hasBattery ? $"{BatteryText} · {ChargingText}" : BatteryText;
+	public bool CanConnect => _services.Supervisor.Target is not null;
 
-	public string ChargingText
-	{
-		get => _chargingText;
-		private set => SetProperty(ref _chargingText, value);
-	}
-
-	public string Model
-	{
-		get => _model;
-		private set
-		{
-			if (SetProperty(ref _model, value))
-			{
-				OnPropertyChanged(nameof(SubtitleText));
-			}
-		}
-	}
-
-	public string Firmware
-	{
-		get => _firmware;
-		private set => SetProperty(ref _firmware, value);
-	}
-
-	public string Serial
-	{
-		get => _serial;
-		private set => SetProperty(ref _serial, value);
-	}
-
-	/// <summary>Null when the firmware is fully verified.</summary>
 	public string? TrustMessage
 	{
 		get => _trustMessage;
@@ -181,30 +113,12 @@ public sealed class DashboardViewModel : ViewModelBase
 
 	public bool ShowTrustBanner => _trustMessage is not null;
 
-	public string CodecText
-	{
-		get => _codecText;
-		private set => SetProperty(ref _codecText, value);
-	}
+	private static bool s_autoOffDismissed;
 
-	public string SampleRateText
-	{
-		get => _sampleRateText;
-		private set => SetProperty(ref _sampleRateText, value);
-	}
+	public void DismissAutoOff() => s_autoOffDismissed = true;
 
-	/// <summary>The transport id is a developer detail: shown only while developer mode is on (Diagnostics always lists it).</summary>
-	public bool ShowTransport => _services.Current.DevModeUnlocked;
+	public bool AutoOffNever => !s_autoOffDismissed && _services.Store.Current.TryGet(Keys.AutoOff, out var off) && off == AutoOffTimer.Never;
 
-	private void OnSettingsChanged(object? sender, EventArgs e) => OnPropertyChanged(nameof(ShowTransport));
-
-	public string TransportText
-	{
-		get => _transportText;
-		private set => SetProperty(ref _transportText, value);
-	}
-
-	/// <summary>No headset chosen yet: show the pairing guidance card instead of an error.</summary>
 	public bool ShowGuidance
 	{
 		get => _showGuidance;
@@ -213,40 +127,32 @@ public sealed class DashboardViewModel : ViewModelBase
 
 	protected override void OnStateChanged(HeadsetSnapshot snapshot)
 	{
-		HasBattery = snapshot.TryGet(Keys.BatteryPercent, out var battery);
-		BatteryPercent = battery;
+		var level = snapshot.TryGet(Keys.BatteryPercent, out var battery) ? battery : _services.WindowsBattery;
+		HasBattery = level is not null;
+		BatteryPercent = level ?? 0;
 		_charging = snapshot.TryGet(Keys.ChargingState, out var cs) ? cs : null;
-		ChargingText = snapshot.TryGet(Keys.ChargingState, out var charging)
-			? charging switch { ChargingState.Charging => "Charging", ChargingState.Full => "Fully charged", _ => "On battery" }
-			: string.Empty;
-		OnPropertyChanged(nameof(BatteryGlyph));
 		OnPropertyChanged(nameof(IsCharging));
 		OnPropertyChanged(nameof(BatteryLine));
 
 		var session = snapshot.Session;
-		HeadsetName = snapshot.TryGet(Keys.LocalName, out var nm) && nm.Length > 0 ? nm : session?.Model ?? "No headset";
-		Model = session?.Model ?? "—";
-		Firmware = session?.Firmware ?? "—";
-		Serial = session?.Serial ?? "—";
-		TransportText = session?.TransportId ?? "—";
+		HeadsetName = snapshot.TryGet(Keys.LocalName, out var nm) && nm.Length > 0 ? nm : _services.Supervisor.Target?.Name ?? session?.Model ?? "No headset";
 		TrustMessage = session?.Trust switch
 		{
-			TrustTier.Compatible => $"Firmware {session.Firmware} is newer than the tested 6.21.5. Features should work but are not verified.",
-			TrustTier.Unknown => $"Firmware {session.Firmware} is not recognized. The app is read-only for this headset.",
+			TrustTier.Compatible => $"Firmware {session.Firmware} hasn't been tested. Some things may not work.",
+			TrustTier.Unknown => $"Unknown firmware {session.Firmware}. Settings can't be changed.",
 			_ => null,
 		};
 
-		CodecText = snapshot.TryGet(Keys.Codec, out var codec) && codec != 255 ? $"codec 0x{codec:X2}" : "no audio stream";
-		SampleRateText = snapshot.TryGet(Keys.SampleRate, out var rate) && rate > 0
-			? string.Create(CultureInfo.InvariantCulture, $"{rate / 1000.0:0.#} kHz")
-			: "—";
 		ShowGuidance = _services.Supervisor.Target is null;
+		OnPropertyChanged(nameof(AutoOffNever));
+		OnPropertyChanged(nameof(CanConnect));
 	}
 
 	protected override void OnDisposed()
 	{
 		_services.Supervisor.StateChanged -= OnSupervisorState;
-		_services.SettingsChanged -= OnSettingsChanged;
+		_services.DevicesChanged -= OnDevices;
+		_services.WindowsBatteryChanged -= OnWindowsBattery;
 		Noise.Dispose();
 		Immersive.Dispose();
 		BassBoost.Dispose();
@@ -267,6 +173,10 @@ public sealed class DashboardViewModel : ViewModelBase
 			}
 		});
 
+	private void OnWindowsBattery(object? sender, EventArgs e) => Ui.Post(() => OnStateChanged(_services.Store.Current));
+
+	private void OnDevices(object? sender, EventArgs e) => Ui.Post(() => _ = LoadConnectionsAsync());
+
 	public async Task LoadConnectionsAsync()
 	{
 		if (Interlocked.Exchange(ref _connLoading, 1) == 1)
@@ -276,16 +186,15 @@ public sealed class DashboardViewModel : ViewModelBase
 
 		try
 		{
-			if (_services.Supervisor.Current is not { } session)
+			if (await _services.GetDevicesAsync().ConfigureAwait(true) is not { } table)
 			{
 				return;
 			}
 
-			var table = await MultipointReader.ReadAsync(session, CancellationToken.None).ConfigureAwait(true);
 			var lines = table.Devices.Where(d => d.IsConnected)
-				.Select((d, i) => $"{i + 1}. {(d.Name.Length > 0 ? d.Name : AppServices.FormatAddress(d.Address))}{(table.Current == d.Address ? " (this PC)" : string.Empty)}")
+				.Select(d => table.Current == d.Address ? "This PC" : d.Name.Length > 0 ? d.Name : AppServices.FormatAddress(d.Address))
 				.ToList();
-			ConnectedText = lines.Count > 0 ? string.Join('\n', lines) : "No device connected.";
+			ConnectedText = lines.Count > 0 ? string.Join('\n', lines) : string.Empty;
 		}
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{

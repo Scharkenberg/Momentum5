@@ -44,7 +44,7 @@ internal static class StatusCommands
 				: await new Momentum5.Transport.Rfcomm.ClassicPresence().GetPairedAsync(ct).ConfigureAwait(false);
 			if (s.Json)
 			{
-				Console.WriteLine(Output.Json(w =>
+				Console.WriteLine(ValueText.Json(w =>
 				{
 					w.WriteStartObject();
 					w.WriteNumber("schema", 1);
@@ -53,7 +53,7 @@ internal static class StatusCommands
 					{
 						w.WriteStartObject();
 						w.WriteString("name", d.Name);
-						w.WriteString("address", Output.FormatAddress(d.Address));
+						w.WriteString("address", ValueText.FormatAddress(d.Address));
 						w.WriteBoolean("connected", d.IsConnected);
 						w.WriteEndObject();
 					}
@@ -66,68 +66,7 @@ internal static class StatusCommands
 			{
 				foreach (var d in devices)
 				{
-					Console.WriteLine($"{d.Name} | {Output.FormatAddress(d.Address)} | connected={d.IsConnected}");
-				}
-			}
-
-			return 0;
-		}));
-		return command;
-	}
-
-	public static Command Status(GlobalOptions g)
-	{
-		var command = new Command("status", "Connect, refresh everything and print the full snapshot.");
-		command.SetAction((result, ct) => Runner.RunAsync(async () =>
-		{
-			var s = g.Read(result);
-			await using var session = await CliSession.OpenAsync(s, ct).ConfigureAwait(false);
-			await session.Service.RefreshAllAsync(ct).ConfigureAwait(false);
-			var snapshot = session.Store.Current;
-			var info = session.Active.Info;
-			var values = snapshot.Entries
-				.Select(e => (Key: Output.Key(e.Key.Name, e.Key.Index), e.Value))
-				.OrderBy(e => e.Key, StringComparer.Ordinal)
-				.ToList();
-			if (s.Json)
-			{
-				Console.WriteLine(Output.Json(
-					w =>
-					{
-						w.WriteStartObject();
-						w.WriteNumber("schema", 1);
-						w.WriteStartObject("session");
-						w.WriteString("model", info.Model);
-						w.WriteString("firmware", info.Firmware);
-						w.WriteString("serial", info.Serial);
-						w.WriteString("trust", info.Trust.ToString());
-						w.WriteString("transport", info.TransportId);
-						w.WriteStartArray("features");
-						foreach (var f in info.Features)
-						{
-							w.WriteStringValue(f);
-						}
-
-						w.WriteEndArray();
-						w.WriteEndObject();
-						w.WriteStartObject("values");
-						foreach (var (key, value) in values)
-						{
-							w.WritePropertyName(key);
-							Output.WriteJson(w, value);
-						}
-
-						w.WriteEndObject();
-						w.WriteEndObject();
-					},
-					indented: true));
-			}
-			else
-			{
-				Console.WriteLine($"{info.Model} | firmware {info.Firmware} | trust {info.Trust} | {info.TransportId}");
-				foreach (var (key, value) in values)
-				{
-					Console.WriteLine($"{key} = {Output.Text(value)}");
+					Console.WriteLine($"{d.Name} | {ValueText.FormatAddress(d.Address)} | connected={d.IsConnected}");
 				}
 			}
 
@@ -159,12 +98,12 @@ internal static class StatusCommands
 					attached = active.Hub;
 				}
 
-				active.Hub.SettingChanged += (_, n) => Emit(s, "changed", $"{Output.Key(n.Name, n.Index)} = {Output.Text(n.Value)}", w =>
+				active.Hub.SettingChanged += (_, n) => Emit(s, "changed", $"{ValueText.Key(n.Name, n.Index)} = {ValueText.Text(n.Value)}", w =>
 				{
 					w.WriteString("key", n.Name);
 					w.WriteNumber("index", n.Index);
 					w.WritePropertyName("value");
-					Output.WriteJson(w, n.Value);
+					ValueText.WriteJson(w, n.Value);
 				});
 				active.Hub.UnknownReceived += (_, n) => Emit(s, "unknown", $"? {n.Vendor}:{n.Command:X4} {GaiaFormatter.Hex(n.Payload.Span)}", w =>
 				{
@@ -204,7 +143,7 @@ internal static class StatusCommands
 	private static void Emit(CliSettings s, string kind, string text, Action<System.Text.Json.Utf8JsonWriter> json)
 	{
 		Console.WriteLine(s.Json
-			? Output.Json(w =>
+			? ValueText.Json(w =>
 			{
 				w.WriteStartObject();
 				w.WriteString("event", kind);

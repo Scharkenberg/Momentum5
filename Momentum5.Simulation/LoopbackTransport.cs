@@ -9,19 +9,12 @@ public enum LoopbackChunking
 	Random,
 }
 
-public enum LoopbackDirection
-{
-	ClientToDevice,
-	DeviceToClient,
-}
-
 public sealed record LoopbackOptions
 {
 	public LoopbackChunking Chunking { get; init; } = LoopbackChunking.Whole;
 
 	public int Seed { get; init; } = 1;
 
-	/// <summary>Delay applied to every write (uses <see cref="Time"/>).</summary>
 	public TimeSpan Latency { get; init; }
 
 	public LinkFraming Framing { get; init; } = LinkFraming.ByteStream;
@@ -29,7 +22,6 @@ public sealed record LoopbackOptions
 	public TimeProvider? Time { get; init; }
 }
 
-/// <summary>A connected client/device pair with fault-injection knobs.</summary>
 public sealed class LoopbackLink
 {
 	private readonly LoopbackEnd _device;
@@ -48,11 +40,6 @@ public sealed class LoopbackLink
 
 	public ILinkConnection Device => _device;
 
-	/// <summary>Silently drops the next <paramref name="count"/> writes in the given direction.</summary>
-	public void DropNext(LoopbackDirection direction, int count = 1) =>
-		(direction == LoopbackDirection.ClientToDevice ? _up : _down).Drop(count);
-
-	/// <summary>Device side closes: the client reads 0 and its <c>Closed</c> completes.</summary>
 	public void InjectEof() => _device.Close();
 }
 
@@ -64,7 +51,6 @@ public sealed class LoopbackTransport(LoopbackOptions? options = null) : ILinkTr
 
 	public LinkFraming Framing => _options.Framing;
 
-	/// <summary>Device-side hook run for every connection (attach a FakeM5 here).</summary>
 	public Func<ILinkConnection, Task>? OnConnect { get; set; }
 
 	public LoopbackLink? LastLink { get; private set; }

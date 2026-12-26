@@ -8,37 +8,34 @@ using Momentum5.Client;
 namespace Momentum5.App.Services;
 
 /// <summary>Share format for EQ presets: <c>{"schema":1,"presets":[...]}</c>; also accepts a bare array or a single preset.</summary>
-public static class PresetCodec
+public static partial class PresetCodec
 {
 	public const int MaxBands = 16;
 
-	private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
-	{
-		WriteIndented = true,
-		Converters = { new JsonStringEnumConverter() },
-	};
+	internal sealed record Envelope(int Schema, List<EqPreset> Presets);
 
-	private sealed record Envelope(int Schema, List<EqPreset> Presets);
+	[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, WriteIndented = true, UseStringEnumConverter = true)]
+	[JsonSerializable(typeof(Envelope))]
+	[JsonSerializable(typeof(List<EqPreset>))]
+	[JsonSerializable(typeof(EqPreset))]
+	private sealed partial class PresetJson : JsonSerializerContext;
 
 	public static string Serialize(IEnumerable<EqPreset> presets)
 	{
-		ArgumentNullException.ThrowIfNull(presets);
-		return JsonSerializer.Serialize(new Envelope(1, [.. presets]), Options);
+		return JsonSerializer.Serialize(new Envelope(1, [.. presets]), PresetJson.Default.Envelope);
 	}
 
-	/// <exception cref="FormatException">Not valid preset JSON.</exception>
 	public static IReadOnlyList<EqPreset> Parse(string json)
 	{
-		ArgumentNullException.ThrowIfNull(json);
 		try
 		{
 			using var doc = JsonDocument.Parse(json);
 			var root = doc.RootElement;
 			List<EqPreset>? list = root.ValueKind switch
 			{
-				JsonValueKind.Array => root.Deserialize<List<EqPreset>>(Options),
-				JsonValueKind.Object when root.TryGetProperty("presets", out var arr) => arr.Deserialize<List<EqPreset>>(Options),
-				JsonValueKind.Object => [root.Deserialize<EqPreset>(Options)!],
+				JsonValueKind.Array => root.Deserialize(PresetJson.Default.ListEqPreset),
+				JsonValueKind.Object when root.TryGetProperty("presets", out var arr) => arr.Deserialize(PresetJson.Default.ListEqPreset),
+				JsonValueKind.Object => [root.Deserialize(PresetJson.Default.EqPreset)!],
 				_ => null,
 			};
 
@@ -58,6 +55,29 @@ public static class PresetCodec
 		{
 			throw new FormatException($"Not valid preset JSON: {ex.Message}", ex);
 		}
+	}
+
+	/// <summary>Spreads a preset made for another number of bands over this headset's bands, along the frequency axis.</summary>
+	public static double[] Fit(double[] gains, int bands, Func<int, int> frequency)
+	{
+		double[] five = [50, 250, 800, 3000, 8000]; // the usual five-band layout of the other models
+		double Source(int i) => gains.Length == five.Length ? five[i] : 60 * Math.Pow(16000.0 / 60, i / Math.Max(1.0, gains.Length - 1));
+		var result = new double[bands];
+		for (var band = 0; band < bands; band++)
+		{
+			var hz = frequency(band) is > 0 and var f ? f : 60 * Math.Pow(16000.0 / 60, band / Math.Max(1.0, bands - 1));
+			var hi = 0;
+			while (hi < gains.Length - 1 && Source(hi) < hz)
+			{
+				hi++;
+			}
+
+			var lo = Math.Max(0, hi - 1);
+			var t = hi == lo ? 0 : Math.Clamp(Math.Log(hz / Source(lo)) / Math.Log(Source(hi) / Source(lo)), 0, 1);
+			result[band] = Math.Round(gains[lo] + (t * (gains[hi] - gains[lo])), 1);
+		}
+
+		return result;
 	}
 
 	private static void Validate(EqPreset? p)

@@ -1,19 +1,18 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Input;
+using Momentum5.Client;
 using Momentum5.App.Services;
 using Momentum5.Core.Settings;
 
 namespace Momentum5.App.ViewModels;
 
-/// <summary>
-/// One setting as UI state. Bind in one line: <c>IsOn="{x:Bind Vm.Anc.Value, Mode=TwoWay}" IsEnabled="{x:Bind Vm.Anc.IsEnabled, Mode=OneWay}"</c>.
-/// Writing <see cref="Value"/> sends the change; a failure reverts to the last confirmed value; an unverified read-back sets <see cref="Warning"/>.
-/// </summary>
-public sealed class SettingViewModel<T> : ViewModelBase
+/// <summary>Setting Value shows and sends the change at once; a change made while one is being sent goes out right after it. A failure brings back the last confirmed value.</summary>
+public sealed partial class SettingViewModel<T> : ViewModelBase
 {
 	private readonly SettingKey<T> _key;
 	private readonly ISettingService _service;
@@ -26,13 +25,13 @@ public sealed class SettingViewModel<T> : ViewModelBase
 	private bool _suppress;
 	private string? _warning;
 	private bool _pendingApply;
+	private bool _hasNext;
+	private T _next = default!;
 	private CancellationTokenSource? _debounce;
 
 	public SettingViewModel(SettingKey<T> key, ISettingService service, IHeadsetState state, IUiDispatcher ui, Action<string>? error = null)
 		: base(state, ui)
 	{
-		ArgumentNullException.ThrowIfNull(key);
-		ArgumentNullException.ThrowIfNull(service);
 		_key = key;
 		_service = service;
 		_error = error;
@@ -56,8 +55,13 @@ public sealed class SettingViewModel<T> : ViewModelBase
 		}
 	}
 
-	/// <summary>Delay between the last slider movement and the write (used by <see cref="NumericValue"/>).</summary>
-	public int DebounceMs { get; init; } = 300;
+	/// <summary>Runs before each write the user makes, for settings that need another one changed first.</summary>
+	public Func<T, Task>? Before { get; init; }
+
+	public int DebounceMs { get; init; } = SliderDelayMs;
+
+	/// <summary>Long enough to skip the values a drag passes through, too short to notice.</summary>
+	public const int SliderDelayMs = 80;
 
 	/// <summary>Slider-friendly view of <see cref="Value"/> for numeric T (int, byte...); writes are debounced.</summary>
 	public double NumericValue
@@ -86,16 +90,9 @@ public sealed class SettingViewModel<T> : ViewModelBase
 	public bool IsBusy
 	{
 		get => _isBusy;
-		private set
-		{
-			if (SetProperty(ref _isBusy, value))
-			{
-				OnPropertyChanged(nameof(IsEnabled));
-			}
-		}
+		private set => SetProperty(ref _isBusy, value);
 	}
 
-	/// <summary>The headset reported this key.</summary>
 	public bool IsAvailable
 	{
 		get => _isAvailable;
@@ -108,10 +105,8 @@ public sealed class SettingViewModel<T> : ViewModelBase
 		}
 	}
 
-	/// <summary>Available, writable (trust tier is not Unknown) and not mid-write.</summary>
-	public bool IsEnabled => _isAvailable && _isWritable && !_isBusy;
+	public bool IsEnabled => _isAvailable && _isWritable;
 
-	/// <summary>Sticky until the next verified write: the headset answered with a different value than written.</summary>
 	public string? Warning
 	{
 		get => _warning;
@@ -155,25 +150,51 @@ public sealed class SettingViewModel<T> : ViewModelBase
 			return;
 		}
 
-		var previous = _confirmed;
+		_next = value;
+		_hasNext = true;
+		if (_isBusy)
+		{
+			return;
+		}
+
 		IsBusy = true;
 		try
 		{
-			var result = await _service.SetAsync(_key, value, CancellationToken.None).ConfigureAwait(true);
-			_confirmed = result.Actual;
-			SetSilently(result.Actual);
-			Warning = result.Verified ? null : $"The headset reports {result.Actual} instead of {value}.";
+			while (_hasNext)
+			{
+				_hasNext = false;
+				value = _next;
+				if (Before is { } before)
+				{
+					await before(value).ConfigureAwait(true);
+				}
+
+				var result = await _service.SetAsync(_key, value, CancellationToken.None).ConfigureAwait(true);
+				_confirmed = result.Actual;
+				if (!_hasNext && !_pendingApply)
+				{
+					SetSilently(result.Actual);
+				}
+
+				Warning = result.Verified ? null : "The headset kept its own setting.";
+			}
 		}
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{
-			SetSilently(previous);
-			_error?.Invoke($"{_key.Name}: {ex.Message}");
+			_hasNext = false;
+			SetSilently(_confirmed);
+			AppLog.Write($"{_key.Name}: {ex}");
+			_error?.Invoke($"Couldn't change {Words(_key.Name)}. {ErrorText.For(ex)}");
 		}
 		finally
 		{
 			IsBusy = false;
+			Sync(); // what the headset reported meanwhile
 		}
 	}
+
+	/// <summary>"AutoOff" as "auto off".</summary>
+	private static string Words(string name) => string.Concat(name.Select((c, i) => i > 0 && char.IsUpper(c) && char.IsLower(name[i - 1]) ? $" {char.ToLowerInvariant(c)}" : i == 0 ? char.ToLowerInvariant(c).ToString() : c.ToString()));
 
 	private void SetSilently(T value)
 	{

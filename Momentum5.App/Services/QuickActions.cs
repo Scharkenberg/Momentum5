@@ -12,7 +12,6 @@ public enum QuickAction
 	Immersive,
 }
 
-/// <summary>The few toggles shared by tray menu, hotkeys and zones; all go through <see cref="ISettingService"/> like the pages.</summary>
 public static class QuickActions
 {
 	public static string Id(QuickAction action) => action switch
@@ -40,7 +39,6 @@ public static class QuickActions
 
 	public static async Task ToggleAsync(AppServices services, QuickAction action)
 	{
-		ArgumentNullException.ThrowIfNull(services);
 		var snapshot = services.Store.Current;
 		if (snapshot.Session is not { Trust: not TrustTier.Unknown } || !IsAvailable(services, action))
 		{
@@ -64,13 +62,14 @@ public static class QuickActions
 					await NoiseControl.SetTransparencyAsync(services, value).ConfigureAwait(true);
 					break;
 				default:
+					await SoundRules.BeforeImmersiveAsync(services, value).ConfigureAwait(true);
 					await services.Settings.SetAsync(Keys.ImmersiveAudio, value, CancellationToken.None).ConfigureAwait(true);
 					break;
 			}
 		}
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{
-			services.ReportError($"{action}: {ex.Message}");
+			services.ReportError($"Couldn't change {action switch { QuickAction.Anc => "noise cancelling", QuickAction.Transparency => "transparency", _ => "immersive audio" }}.", ex);
 		}
 	}
 }

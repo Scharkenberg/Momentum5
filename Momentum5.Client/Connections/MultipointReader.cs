@@ -4,7 +4,7 @@ using Momentum5.Protocol;
 
 namespace Momentum5.Client;
 
-/// <summary>One entry of the headset's paired-device table. <see cref="Flags"/> are the three undecoded bytes of the 150E record.</summary>
+/// <summary>Flags are the three undecoded bytes of the 150E record.</summary>
 public sealed record MultipointDevice(ulong Address, byte[] Flags, string Name)
 {
 	public string FlagsHex => Convert.ToHexString(Flags);
@@ -15,17 +15,13 @@ public sealed record MultipointDevice(ulong Address, byte[] Flags, string Name)
 
 public sealed record MultipointTable(int? MaxConnections, ulong? Current, byte[] StatusRaw, IReadOnlyList<MultipointDevice> Devices, string Trace);
 
-/// <summary>
-/// Reads the M5 "by MAC" connection table: 1409 max, 1413 current, 140D list, 140E per device, 1414 status. Read-only; the
-/// connect/disconnect commands of this family have not been captured yet, so none are sent.
-/// </summary>
+/// <summary>Paired devices by address: 1409 max, 1413 current, 140D list, 140E per device, 1414 status.</summary>
 public static class MultipointReader
 {
 	private const GaiaVendor S = GaiaVendor.Sennheiser;
 
 	public static async Task<MultipointTable> ReadAsync(ActiveSession session, CancellationToken ct)
 	{
-		ArgumentNullException.ThrowIfNull(session);
 		var trace = new StringBuilder();
 		var options = new CommandOptions { Timeout = TimeSpan.FromSeconds(6) };
 
@@ -52,7 +48,7 @@ public static class MultipointReader
 		try
 		{
 			var c = await Ask(0x1413).ConfigureAwait(false);
-			current = c.Length >= 6 ? ToAddress(c.AsSpan(c.Length - 6, 6)) : null;
+			current = c.Length >= 6 && ToAddress(c.AsSpan(c.Length - 6, 6)) is not 0 and var own ? own : null;
 		}
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -71,7 +70,6 @@ public sealed partial class CharItem(GattLabViewModel owner, GattServiceInfo ser
 	public IAsyncRelayCommand SubscribeCommand => field ??= new AsyncRelayCommand(() => owner.SubscribeAsync(this));
 }
 
-/// <summary>GATT lab: scan, connect, browse, plus the automated diagnostic run. All operations are single-flight and cancellable.</summary>
 public sealed partial class GattLabViewModel : ObservableObject, IDisposable
 {
 	private readonly IUiDispatcher _ui;
@@ -82,7 +80,6 @@ public sealed partial class GattLabViewModel : ObservableObject, IDisposable
 
 	public GattLabViewModel(AppServices services)
 	{
-		ArgumentNullException.ThrowIfNull(services);
 		_ui = services.Ui;
 		ScanCommand = new AsyncRelayCommand(ScanAsync, () => !IsBusy);
 		ConnectCommand = new AsyncRelayCommand(ConnectAsync, () => !IsBusy && !IsConnected && ResolveTarget() is not null);
@@ -374,7 +371,7 @@ public sealed partial class GattLabViewModel : ObservableObject, IDisposable
 	});
 
 	public string? GetReportJson() =>
-		_report is null ? null : JsonSerializer.Serialize(_report, new JsonSerializerOptions { WriteIndented = true });
+		_report?.ToJson();
 
 	private void OnNotification(object? sender, GattNotification n) => _ui.Post(() => AddNotification(n));
 

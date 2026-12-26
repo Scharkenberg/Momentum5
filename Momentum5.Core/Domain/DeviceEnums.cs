@@ -22,7 +22,7 @@ public enum SoundMode
 	GraphicEq = 1,
 	SpeechClarity = 2,
 
-	/// <summary>Read-only: set through Sound Personalization only.</summary>
+	/// <summary>The personal profile made with the official app's hearing test.</summary>
 	Personalization = 3,
 }
 
@@ -33,8 +33,20 @@ public enum PromptMode
 	Voice = 2,
 }
 
-public enum BtCompatibility
+public enum PromptLanguage
 {
-	BetterAudio = 0,
-	Compatibility = 1,
+	English = 0,
+	German = 1,
+	French = 2,
+	Spanish = 3,
+}
+
+/// <summary>State of the personal profile (2001). Standby = a profile is stored but another sound mode is active.</summary>
+public enum PersonalState
+{
+	None = 0,
+	Disabled = 1,
+	Standby = 2,
+	Active = 3,
+	Calibrating = 4,
 }

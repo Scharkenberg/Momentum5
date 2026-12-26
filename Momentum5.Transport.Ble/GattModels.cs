@@ -13,7 +13,7 @@ public enum GattStepStatus
 
 public sealed record GattStep(string Name, GattStepStatus Status, string Detail, long Ms);
 
-/// <summary>Either a Bluetooth address or a Windows device id (used when the address is unknown). Address wins when both are present.</summary>
+/// <summary>The address wins when both are present.</summary>
 public sealed record GattTarget(ulong? Address, string? DeviceId, string? Label = null)
 {
 	public override string ToString() => Address is { } a and not 0 ? BleAddress.Format(a) : DeviceId ?? "(none)";
@@ -68,8 +68,14 @@ public sealed class GattNotificationRecord
 	public DateTimeOffset At { get; set; }
 }
 
+[System.Text.Json.Serialization.JsonSourceGenerationOptions(WriteIndented = true)]
+[System.Text.Json.Serialization.JsonSerializable(typeof(GattReport))]
+internal sealed partial class GattJsonContext : System.Text.Json.Serialization.JsonSerializerContext;
+
 public sealed class GattReport
 {
+	public string ToJson() => System.Text.Json.JsonSerializer.Serialize(this, GattJsonContext.Default.GattReport);
+
 	public string Target { get; set; } = string.Empty;
 
 	public DateTimeOffset StartedAt { get; set; }
@@ -91,10 +97,8 @@ public sealed class GattReport
 
 public sealed record GattDiagOptions
 {
-	/// <summary>Disconnect/reconnect rounds for the stability check; 0 skips it.</summary>
 	public int Cycles { get; init; } = 5;
 
-	/// <summary>How long to listen after subscribing to every notify/indicate characteristic; zero skips it.</summary>
 	public TimeSpan Listen { get; init; } = TimeSpan.FromSeconds(5);
 
 	/// <summary>Sends the read-class GAIA "get API version" frame if a GAIA GATT service exists (the only write the lab ever does).</summary>

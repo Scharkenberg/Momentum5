@@ -5,11 +5,15 @@ namespace Momentum5.Client;
 
 public static class ClientPaths
 {
-	public static string AppData { get; } = Path.Combine(
+	private static readonly string Real = Path.Combine(
 		Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Momentum5");
+
+	public static string AppData { get; private set; } = Real;
+
+	/// <summary>Simulator runs keep settings, presets and logs apart from the real ones. Call before anything reads them.</summary>
+	public static void UseSimulatorFolder(string suffix = "-sim") => AppData = Real + suffix;
 }
 
-/// <summary>Serialized load/save with atomic replace; a corrupt or unreadable file yields defaults and a warning.</summary>
 internal sealed class JsonFileStore<T>(string filePath, JsonTypeInfo<T> typeInfo, Func<T> defaults, Action<string>? warn)
 	where T : class
 {
@@ -49,7 +53,6 @@ internal sealed class JsonFileStore<T>(string filePath, JsonTypeInfo<T> typeInfo
 
 	public void Save(T value)
 	{
-		ArgumentNullException.ThrowIfNull(value);
 		lock (_gate)
 		{
 			Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(filePath))!);
@@ -67,7 +70,6 @@ internal sealed class JsonFileStore<T>(string filePath, JsonTypeInfo<T> typeInfo
 	}
 }
 
-/// <summary><c>%LOCALAPPDATA%\Momentum5\settings.json</c> (path injectable).</summary>
 public sealed class AppSettingsStore(string? path = null, Action<string>? warn = null)
 {
 	private readonly JsonFileStore<AppSettings> _store = new(
@@ -78,16 +80,28 @@ public sealed class AppSettingsStore(string? path = null, Action<string>? warn =
 
 	public string FilePath => _store.FilePath;
 
-	public AppSettings Load() => _store.Load();
+	public AppSettings Load() => Migrate(_store.Load());
 
 	public void Save(AppSettings settings) => _store.Save(settings);
 
-	public Task<AppSettings> LoadAsync(CancellationToken ct = default) => Task.Run(_store.Load, ct);
+	/// <summary>Version 2: the old Transparency default, saved along with any other shortcut change, gives way to the new one. Once only.</summary>
+	private static AppSettings Migrate(AppSettings settings)
+	{
+		if (settings.SchemaVersion >= 2)
+		{
+			return settings;
+		}
 
-	public Task SaveAsync(AppSettings settings, CancellationToken ct = default) => Task.Run(() => _store.Save(settings), ct);
+		var hotkeys = new Dictionary<string, string>(settings.Hotkeys);
+		if (hotkeys.TryGetValue("toggleTransparency", out var gesture) && gesture == "Win+Alt+T")
+		{
+			hotkeys.Remove("toggleTransparency");
+		}
+
+		return settings with { SchemaVersion = 2, Hotkeys = hotkeys };
+	}
 }
 
-/// <summary><c>%LOCALAPPDATA%\Momentum5\presets.json</c> (path injectable).</summary>
 public sealed class PresetStore(string? path = null, Action<string>? warn = null)
 {
 	private readonly JsonFileStore<PresetFile> _store = new(
@@ -102,11 +116,7 @@ public sealed class PresetStore(string? path = null, Action<string>? warn = null
 
 	public void Save(IEnumerable<EqPreset> presets)
 	{
-		ArgumentNullException.ThrowIfNull(presets);
 		_store.Save(new PresetFile(AppSettings.CurrentSchemaVersion, [.. presets]));
 	}
 
-	public Task<IReadOnlyList<EqPreset>> LoadAsync(CancellationToken ct = default) => Task.Run(Load, ct);
-
-	public Task SaveAsync(IEnumerable<EqPreset> presets, CancellationToken ct = default) => Task.Run(() => Save(presets), ct);
 }

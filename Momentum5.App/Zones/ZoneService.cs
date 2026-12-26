@@ -13,7 +13,6 @@ namespace Momentum5.App.Zones;
 
 public interface IGeoSource
 {
-	/// <summary>Current position, or null when location is denied or unavailable.</summary>
 	Task<(double Latitude, double Longitude)?> GetAsync(CancellationToken ct);
 }
 
@@ -34,14 +33,13 @@ public sealed class GeolocatorSource : IGeoSource
 	}
 }
 
-/// <summary>Opt-in location zones (U-21). Inert unless <c>ZonesEnabled</c> is set and Windows grants location.</summary>
-public sealed class ZoneService : IDisposable
+public sealed partial class ZoneService : IDisposable
 {
 	private readonly AppServices _services;
 	private readonly ToastService? _toasts;
 	private readonly IGeoSource _geo;
 	private readonly DispatcherQueueTimer? _timer;
-	private string? _currentZone;
+	private LocationZone? _currentZone;
 	private int _busy;
 
 	public ZoneService(AppServices services, ToastService? toasts, IGeoSource? geo = null, bool useTimer = true)
@@ -52,15 +50,14 @@ public sealed class ZoneService : IDisposable
 		if (useTimer)
 		{
 			_timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
-			_timer.Interval = TimeSpan.FromMinutes(1);
+			_timer.Interval = TimeSpan.FromMinutes(5);
 			_timer.Tick += async (_, _) => await PollAsync().ConfigureAwait(true);
 		}
 
 		services.SettingsChanged += OnSettingsChanged;
+		services.Supervisor.SessionReady += OnReady;
 		ApplyEnabled();
 	}
-
-	public string? CurrentZone => _currentZone;
 
 	public static double DistanceMeters(double lat1, double lon1, double lat2, double lon2)
 	{
@@ -80,12 +77,14 @@ public sealed class ZoneService : IDisposable
 		}
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{
-			_services.ReportError($"Location unavailable: {ex.Message}");
+			_services.ReportError("Couldn't get your location.", ex);
 			return null;
 		}
 	}
 
 	private void OnSettingsChanged(object? sender, EventArgs e) => ApplyEnabled();
+
+	private void OnReady(object? sender, ActiveSession session) => _services.Ui.Post(() => _ = PollAsync());
 
 	private void ApplyEnabled()
 	{
@@ -106,7 +105,7 @@ public sealed class ZoneService : IDisposable
 
 	private async Task PollAsync()
 	{
-		if (!_services.Current.ZonesEnabled || Interlocked.Exchange(ref _busy, 1) == 1)
+		if (!_services.Current.ZonesEnabled || !_services.IsConnected || Interlocked.Exchange(ref _busy, 1) == 1)
 		{
 			return;
 		}
@@ -124,7 +123,7 @@ public sealed class ZoneService : IDisposable
 		}
 	}
 
-	/// <summary>Applies the binding of the nearest containing zone when it differs from the current one.</summary>
+	/// <summary>When the nearest containing zone changes: applies what leaving the old one asks for, then what entering the new one does.</summary>
 	public async Task EvaluateAsync(double latitude, double longitude)
 	{
 		if (!_services.Current.ZonesEnabled)
@@ -138,25 +137,40 @@ public sealed class ZoneService : IDisposable
 			.OrderBy(x => x.Distance)
 			.Select(x => x.Zone)
 			.FirstOrDefault();
-		if (zone?.Name == _currentZone)
+		var left = _currentZone;
+		_currentZone = zone;
+		if (zone?.Name == left?.Name)
 		{
 			return;
 		}
 
-		_currentZone = zone?.Name;
-		if (zone is null)
+		if (left is not null)
 		{
-			return;
+			await ApplyAsync(left.LeaveMode, left.LeavePreset).ConfigureAwait(true);
+			if (left.Notify)
+			{
+				_toasts?.Show($"Left {left.Name}", Describe(left.LeaveMode, left.LeavePreset));
+			}
 		}
 
-		await ApplyAsync(zone).ConfigureAwait(true);
-		_toasts?.Show($"Zone: {zone.Name}", Describe(zone));
+		if (zone is not null)
+		{
+			await ApplyAsync(zone.Mode, zone.Preset).ConfigureAwait(true);
+			if (zone.Notify)
+			{
+				_toasts?.Show($"Arrived at {zone.Name}", Describe(zone.Mode, zone.Preset));
+			}
+		}
 	}
 
-	private async Task ApplyAsync(LocationZone zone)
+	private async Task ApplyAsync(string? mode, string? preset)
 	{
-		switch (zone.Mode)
+		switch (mode)
 		{
+			case "Adaptive":
+			case "Custom":
+				await NoiseAsync(mode == "Custom" ? NoiseMode.Custom : NoiseMode.Adaptive).ConfigureAwait(true);
+				break;
 			case "Anc":
 				await QuickActions.SetAsync(_services, QuickAction.Anc, true).ConfigureAwait(true);
 				break;
@@ -169,7 +183,7 @@ public sealed class ZoneService : IDisposable
 				break;
 		}
 
-		if (zone.Preset is { Length: > 0 } name)
+		if (preset is { Length: > 0 } name)
 		{
 			var presets = new PresetsViewModel(_services);
 			if (presets.Items.FirstOrDefault(i => string.Equals(i.Name, name, StringComparison.OrdinalIgnoreCase)) is { } item)
@@ -179,12 +193,27 @@ public sealed class ZoneService : IDisposable
 		}
 	}
 
-	private static string Describe(LocationZone z) =>
-		string.Join(", ", new[] { z.Mode is { } m ? $"mode {m}" : null, z.Preset is { } p ? $"preset {p}" : null }.Where(x => x is not null)) is { Length: > 0 } s ? s : "no changes bound";
+	private async Task NoiseAsync(NoiseMode mode)
+	{
+		try
+		{
+			await NoiseControl.SetModeAsync(_services, mode).ConfigureAwait(true);
+		}
+		catch (Exception ex) when (ex is not OperationCanceledException)
+		{
+			_services.ReportError("Couldn't change noise control.", ex);
+		}
+	}
+
+	public static string? ModeLabel(string? mode) => mode switch { "Anc" => "Noise cancelling", "Off" => "Noise control off", _ => mode };
+
+	public static string Describe(string? mode, string? preset) =>
+		string.Join(", ", new[] { ModeLabel(mode), preset }.Where(x => !string.IsNullOrEmpty(x))) is { Length: > 0 } s ? s : "No change";
 
 	public void Dispose()
 	{
 		_services.SettingsChanged -= OnSettingsChanged;
+		_services.Supervisor.SessionReady -= OnReady;
 		_timer?.Stop();
 	}
 }

@@ -6,7 +6,6 @@ using Windows.Networking.Sockets;
 
 namespace Momentum5.Transport.Rfcomm;
 
-/// <summary>GAIA over Windows RFCOMM (StreamSocket). Sequence per docs/plan/ref/06.</summary>
 public sealed class RfcommGaiaTransport : ILinkTransport
 {
 	private const int ElementNotFoundHr = unchecked((int)0x80070490);
@@ -20,15 +19,12 @@ public sealed class RfcommGaiaTransport : ILinkTransport
 	private readonly Func<Func<Task>, Task>? _uiMarshal;
 	private readonly TimeSpan _connectTimeout;
 
-	/// <param name="uiMarshal">Runs the given action on the UI thread (needed for RequestAccessAsync in packaged apps). Null = run inline.</param>
-	/// <param name="connectTimeout">Per-socket connect timeout; default 10 s.</param>
 	public RfcommGaiaTransport(Func<Func<Task>, Task>? uiMarshal = null, TimeSpan? connectTimeout = null)
 	{
 		_uiMarshal = uiMarshal;
 		_connectTimeout = connectTimeout ?? TimeSpan.FromSeconds(10);
 	}
 
-	/// <summary>Optional diagnostic sink (service index, SDP result, access status).</summary>
 	public Action<string>? Diagnostics { get; init; }
 
 	private void Log(string message) => Diagnostics?.Invoke(message);
@@ -39,7 +35,6 @@ public sealed class RfcommGaiaTransport : ILinkTransport
 
 	public async ValueTask<ILinkConnection> ConnectAsync(DeviceIdentity target, CancellationToken ct)
 	{
-		ArgumentNullException.ThrowIfNull(target);
 		BluetoothDevice? device = null;
 		try
 		{

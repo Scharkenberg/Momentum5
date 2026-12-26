@@ -12,27 +12,29 @@ namespace Momentum5.App.ViewModels;
 
 public sealed record DeviceItem(DeviceIdentity Identity, bool IsTarget)
 {
-	public string Name => Identity.Name ?? "(unnamed device)";
+	public string Name => Identity.Name ?? "Unnamed device";
 
 	public string AddressText => AppServices.FormatAddress(Identity.Address);
 
 	public string StateText => Identity.IsConnected ? "Connected to Windows" : "Not connected";
 
-	public string TargetText => IsTarget ? "Active headset" : string.Empty;
+	public string Detail => $"{(IsTarget ? $"{StateText}, this app's headset" : StateText)}\n{AddressText}";
+
+	/// <summary>What a screen reader says for the row.</summary>
+	public override string ToString() => $"{Name}, {StateText}{(IsTarget ? ", this app's headset" : string.Empty)}";
 }
 
-public sealed class ConnectionViewModel : ObservableObject, IDisposable
+public sealed partial class ConnectionViewModel : ObservableObject, IDisposable
 {
 	private readonly AppServices _services;
 	private DeviceItem? _selected;
 
 	public ConnectionViewModel(AppServices services)
 	{
-		ArgumentNullException.ThrowIfNull(services);
 		_services = services;
 		Status = new ConnectionStatusViewModel(services);
 		RefreshCommand = new AsyncRelayCommand(RefreshAsync);
-		ConnectCommand = new AsyncRelayCommand(ConnectAsync, () => _selected is not null);
+		ConnectCommand = new RelayCommand(() => _services.Connect(_selected?.Identity), () => _selected is not null);
 		DisconnectCommand = new RelayCommand(services.Disconnect);
 		ForgetCommand = new RelayCommand(Forget);
 		Status.PropertyChanged += OnStatusChanged;
@@ -47,7 +49,7 @@ public sealed class ConnectionViewModel : ObservableObject, IDisposable
 
 	public IAsyncRelayCommand RefreshCommand { get; }
 
-	public IAsyncRelayCommand ConnectCommand { get; }
+	public IRelayCommand ConnectCommand { get; }
 
 	public IRelayCommand DisconnectCommand { get; }
 
@@ -82,8 +84,25 @@ public sealed class ConnectionViewModel : ObservableObject, IDisposable
 	public bool CanDisconnect => Status.Phase is SessionPhase.Ready or SessionPhase.ReadOnly or SessionPhase.Connecting or SessionPhase.Backoff;
 
 	public string LastAddressText => _services.Current.LastDeviceAddress is { } a
-		? $"Remembered headset: {AppServices.FormatAddress(a)}"
-		: "No headset remembered.";
+		? $"Connects to {Devices.FirstOrDefault(d => d.Identity.Address == a)?.Name ?? AppServices.FormatAddress(a)}."
+		: "Pick your headset, then Connect.";
+
+	public bool HasRemembered => _services.Current.LastDeviceAddress is not null;
+
+	public string LastSeenText => Status.Phase is not (SessionPhase.Ready or SessionPhase.ReadOnly) && _services.Current.LastSeen is { } s ? $"Last connected {s.Time.ToLocalTime():g}" : string.Empty;
+
+	public Uri? LastSeenMap => LastSeenText.Length > 0 && _services.Current.LastSeen is { Latitude: { } lat, Longitude: { } lon }
+		? new Uri(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"https://www.openstreetmap.org/?mlat={lat:0.#####}&mlon={lon:0.#####}#map=17/{lat:0.#####}/{lon:0.#####}"))
+		: null;
+
+	public bool HasLastSeenMap => LastSeenMap is not null;
+
+	private void NotifyLastSeen()
+	{
+		OnPropertyChanged(nameof(LastSeenText));
+		OnPropertyChanged(nameof(LastSeenMap));
+		OnPropertyChanged(nameof(HasLastSeenMap));
+	}
 
 	public void Dispose()
 	{
@@ -109,30 +128,20 @@ public sealed class ConnectionViewModel : ObservableObject, IDisposable
 				Devices.Add(new DeviceItem(d, d.Address == target));
 			}
 
+			OnPropertyChanged(nameof(LastAddressText));
 			SelectedDevice = Devices.FirstOrDefault(d => d.Identity.Address == selectedAddress) ?? Devices.FirstOrDefault(d => d.IsTarget);
 		}
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{
-			_services.ReportError($"Could not list paired devices: {ex.Message}");
+			_services.ReportError("Couldn't list the paired devices.", ex);
 		}
-	}
-
-	private async Task ConnectAsync()
-	{
-		if (_selected is null)
-		{
-			return;
-		}
-
-		await _services.SelectDeviceAsync(_selected.Identity).ConfigureAwait(true);
-		_services.Connect();
-		await RefreshAsync().ConfigureAwait(true);
 	}
 
 	private void Forget()
 	{
 		_services.ForgetAssociation();
 		OnPropertyChanged(nameof(LastAddressText));
+		OnPropertyChanged(nameof(HasRemembered));
 	}
 
 	private void OnStatusChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -141,6 +150,7 @@ public sealed class ConnectionViewModel : ObservableObject, IDisposable
 		{
 			OnPropertyChanged(nameof(RadioOff));
 			OnPropertyChanged(nameof(CanDisconnect));
+			NotifyLastSeen();
 			_ = RefreshAsync();
 		}
 	}
@@ -149,6 +159,8 @@ public sealed class ConnectionViewModel : ObservableObject, IDisposable
 	{
 		OnPropertyChanged(nameof(AutoConnect));
 		OnPropertyChanged(nameof(LastAddressText));
+		OnPropertyChanged(nameof(HasRemembered));
+		NotifyLastSeen();
 	}
 
 	private void OnPairedChanged(object? sender, EventArgs e) => _services.Ui.Post(() => _ = RefreshAsync());

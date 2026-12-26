@@ -5,7 +5,7 @@ using Momentum5.Core.Domain;
 
 namespace Momentum5.Protocol.Bindings;
 
-/// <summary>Payload codec. Decoding never throws: wrong length or value returns false.</summary>
+/// <summary>Decoding never throws: a wrong length or value returns false.</summary>
 public interface ICodec<T>
 {
 	bool TryDecode(ReadOnlySpan<byte> payload, out T value);
@@ -17,7 +17,6 @@ public static class Codecs
 {
 	public static ICodec<bool> Bool { get; } = new BoolCodec(false);
 
-	/// <summary>Bool whose wire value is the opposite of the domain value.</summary>
 	public static ICodec<bool> InvertedBool { get; } = new BoolCodec(true);
 
 	public static ICodec<byte> U8 { get; } = new U8Codec(byte.MinValue, byte.MaxValue);
@@ -25,8 +24,6 @@ public static class Codecs
 	public static ICodec<int> Level0to100 { get; } = new LevelCodec();
 
 	public static ICodec<sbyte> I8 { get; } = new I8Codec();
-
-	public static ICodec<ushort> U16BE { get; } = new U16Codec();
 
 	public static ICodec<uint> U32BE { get; } = new U32Codec();
 
@@ -108,28 +105,6 @@ public static class Codecs
 		}
 
 		public byte[] Encode(sbyte value) => [unchecked((byte)value)];
-	}
-
-	private sealed class U16Codec : ICodec<ushort>
-	{
-		public bool TryDecode(ReadOnlySpan<byte> payload, out ushort value)
-		{
-			if (payload.Length == 2)
-			{
-				value = BinaryPrimitives.ReadUInt16BigEndian(payload);
-				return true;
-			}
-
-			value = 0;
-			return false;
-		}
-
-		public byte[] Encode(ushort value)
-		{
-			var b = new byte[2];
-			BinaryPrimitives.WriteUInt16BigEndian(b, value);
-			return b;
-		}
 	}
 
 	private sealed class U32Codec : ICodec<uint>

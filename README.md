@@ -8,10 +8,9 @@ mobile app uses.
 
 The goal is feature parity with Smart Control Plus — ANC, transparency, the
 8-band equalizer, presets, voice prompts, sidetone/comfort calls, multipoint
-connection management, battery and device info — including the advanced
-features the official app exposes (rename, forget pairing, factory reset,
-firmware update). Advanced and destructive features are not hidden: they are
-behind explicit typed-consent gates (see [docs/SAFETY.md](docs/SAFETY.md)).
+connection management, battery and device info — including renaming the
+headset. Factory reset and firmware updates stay with the official app (see
+[docs/SAFETY.md](docs/SAFETY.md)).
 
 This project is **unofficial**. It is not affiliated with, endorsed by, or
 supported by Sonova/Sennheiser. Publicly, Sennheiser documents only USB-C audio
@@ -67,8 +66,7 @@ and the release checklist will live in [docs/release.md](docs/release.md);
 until then, build from source:
 
 1. Install the .NET SDK pinned by [global.json](global.json)
-   (`11.0.100-rc.2.26504.105`, `rollForward: latestMajor`,
-   `allowPrerelease: true` — any later .NET 11 SDK works).
+   (`11.0.101`, `rollForward: latestFeature`).
 2. `dotnet build Momentum5.slnx` (the App builds for x64 and ARM64).
 3. Run the unpackaged WinUI app (Momentum5.App output) — no MSIX install is
    required; the RFCOMM transport is WinRT-based and needs a Windows machine

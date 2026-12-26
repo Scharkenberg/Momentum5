@@ -8,7 +8,6 @@ using Momentum5.Protocol.Bindings;
 
 namespace Momentum5.Cli;
 
-/// <summary>Gate G2: connect, identity, battery, refresh-all, three safe writes (verified, push-checked, restored).</summary>
 internal static class SelfTest
 {
 	private static readonly TimeSpan PushWait = TimeSpan.FromSeconds(2);
@@ -101,10 +100,10 @@ internal static class SelfTest
 
 							if (!verified || !Equals(actual, target))
 							{
-								throw new InvalidOperationException($"wrote {Output.Text(target)}, read back {Output.Text(actual)}");
+								throw new InvalidOperationException($"wrote {ValueText.Text(target)}, read back {ValueText.Text(actual)}");
 							}
 
-							return $"{Output.Text(original)} -> {Output.Text(actual)} verified, push {(gotPush ? "yes" : "no")}, {sw.ElapsedMilliseconds} ms";
+							return $"{ValueText.Text(original)} -> {ValueText.Text(actual)} verified, push {(gotPush ? "yes" : "no")}, {sw.ElapsedMilliseconds} ms";
 						}
 						finally
 						{
@@ -114,12 +113,12 @@ internal static class SelfTest
 								var (_, back) = await svc.SetValueAsync(b, -1, original, ct).ConfigureAwait(false);
 								if (!Equals(back, original))
 								{
-									await Console.Error.WriteLineAsync($"WARNING: {key} not restored (is {Output.Text(back)}, was {Output.Text(original)}).").ConfigureAwait(false);
+									await Console.Error.WriteLineAsync($"WARNING: {key} not restored (is {ValueText.Text(back)}, was {ValueText.Text(original)}).").ConfigureAwait(false);
 								}
 							}
 							catch (Exception ex) when (ex is not OperationCanceledException)
 							{
-								await Console.Error.WriteLineAsync($"WARNING: restoring {key} failed: {ex.Message}. Original was {Output.Text(original)}.").ConfigureAwait(false);
+								await Console.Error.WriteLineAsync($"WARNING: restoring {key} failed: {ex.Message}. Original was {ValueText.Text(original)}.").ConfigureAwait(false);
 							}
 						}
 					}
@@ -154,7 +153,7 @@ internal static class SelfTest
 	{
 		if (s.Json)
 		{
-			Console.WriteLine(Output.Json(
+			Console.WriteLine(ValueText.Json(
 				w =>
 				{
 					w.WriteStartObject();

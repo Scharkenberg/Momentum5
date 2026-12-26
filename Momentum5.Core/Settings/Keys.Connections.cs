@@ -12,6 +12,6 @@ public static partial class Keys
 
 	public static SettingKey<byte[]> PairedStatus(int index) => new(nameof(PairedStatus), index);
 
-	/// <summary>Action: connect paired device <paramref name="index"/>. No read-back; completion arrives as a push.</summary>
+	/// <summary>Write only; the outcome arrives as a push.</summary>
 	public static SettingKey<bool> ConnectPaired(int index) => new(nameof(ConnectPaired), index);
 }

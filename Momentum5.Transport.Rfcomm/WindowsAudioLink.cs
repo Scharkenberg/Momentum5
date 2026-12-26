@@ -1,11 +1,10 @@
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace Momentum5.Transport.Rfcomm;
 
 /// <summary>
 /// Windows has no public "disconnect" call for a classic Bluetooth device. The documented way to drop the audio link is to disable its
-/// profiles (A2DP, HFP, HSP, AVRCP) with <c>BluetoothSetServiceState</c>; enabling them again reconnects it. Needs hardware verification.
+/// profiles (A2DP, HFP, HSP, AVRCP) with <c>BluetoothSetServiceState</c>; enabling them again reconnects it. Checked on the headset on 2026-12-25.
 /// </summary>
 public static class WindowsAudioLink
 {
@@ -18,41 +17,59 @@ public static class WindowsAudioLink
 		new("0000110C-0000-1000-8000-00805F9B34FB"), // AVRCP target
 	];
 
-	/// <summary>Enables or disables the audio profiles. Returns true when at least one profile changed; <paramref name="detail"/> lists the Win32 codes.</summary>
+	/// <summary>Windows takes 3 to 4 s per profile, so they run side by side. False when Windows refused; <paramref name="detail"/> lists the Win32 codes.</summary>
 	public static bool SetEnabled(ulong address, bool enabled, out string detail)
 	{
-		var info = new BluetoothDeviceInfo
-		{
-			Size = (uint)Marshal.SizeOf<BluetoothDeviceInfo>(),
-			Address = address,
-			Name = string.Empty,
-		};
-
-		var sb = new StringBuilder();
-		var any = false;
-		var lookup = BluetoothGetDeviceInfo(IntPtr.Zero, ref info);
+		var info = Find(address, out var lookup);
 		if (lookup != 0)
 		{
 			detail = $"BluetoothGetDeviceInfo failed (error {lookup}); the device is not known to Windows.";
 			return false;
 		}
 
-		foreach (var guid in Services)
+		var installed = Installed(info) ?? [];
+		var todo = Services.Where(s => installed.Contains(s) != enabled).ToArray();
+		var codes = new uint[todo.Length];
+		Parallel.For(0, todo.Length, i =>
 		{
-			var g = guid;
-			var rc = BluetoothSetServiceState(IntPtr.Zero, ref info, ref g, enabled ? 1u : 0u);
-			sb.Append(CultureInfo(guid)).Append('=').Append(rc).Append(' ');
-			any |= rc == 0;
-		}
-
-		detail = sb.ToString().TrimEnd();
-		return any;
+			var (device, service) = (info, todo[i]);
+			codes[i] = BluetoothSetServiceState(IntPtr.Zero, ref device, ref service, enabled ? 1u : 0u);
+		});
+		detail = string.Join(' ', todo.Select((s, i) => $"{ShortId(s)}={codes[i]}"));
+		return codes.All(c => c is 0 or AlreadySo or NotOffered) && (!enabled || installed.Contains(Services[0]) || codes[Array.IndexOf(todo, Services[0])] != NotOffered);
 	}
 
-	private static string CultureInfo(Guid g) => g.ToString("N").Substring(4, 4).ToUpperInvariant();
+	/// <summary>True when Windows uses the device for music (A2DP), or can't tell. Reads only; doesn't contact the device.</summary>
+	public static bool IsEnabled(ulong address)
+	{
+		var info = Find(address, out var lookup);
+		return lookup != 0 || Installed(info)?.Contains(Services[0]) != false;
+	}
+
+	private const uint AlreadySo = 87;
+	private const uint NotOffered = 1060;
+
+	private static BluetoothDeviceInfo Find(ulong address, out uint error)
+	{
+		var info = new BluetoothDeviceInfo { Size = (uint)Marshal.SizeOf<BluetoothDeviceInfo>(), Address = address, Name = string.Empty };
+		error = BluetoothGetDeviceInfo(IntPtr.Zero, ref info);
+		return info;
+	}
+
+	private static Guid[]? Installed(BluetoothDeviceInfo info)
+	{
+		var found = new Guid[64];
+		var count = (uint)found.Length;
+		return BluetoothEnumerateInstalledServices(IntPtr.Zero, ref info, ref count, found) == 0 ? found[..(int)Math.Min(count, 64)] : null;
+	}
+
+	private static string ShortId(Guid g) => g.ToString("N").Substring(4, 4).ToUpperInvariant();
 
 	[DllImport("bthprops.cpl", SetLastError = true)]
 	private static extern uint BluetoothGetDeviceInfo(IntPtr hRadio, ref BluetoothDeviceInfo info);
+
+	[DllImport("bthprops.cpl", SetLastError = true)]
+	private static extern uint BluetoothEnumerateInstalledServices(IntPtr hRadio, ref BluetoothDeviceInfo info, ref uint count, [Out] Guid[] services);
 
 	[DllImport("bthprops.cpl", SetLastError = true)]
 	private static extern uint BluetoothSetServiceState(IntPtr hRadio, ref BluetoothDeviceInfo info, ref Guid service, uint flags);

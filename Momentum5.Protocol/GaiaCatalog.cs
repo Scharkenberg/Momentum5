@@ -5,7 +5,6 @@ namespace Momentum5.Protocol;
 
 public sealed record CatalogMatch(IReadOnlyList<ISettingBinding> Bindings, RawCommand? Raw);
 
-/// <summary>Single source of truth for known commands: typed bindings plus raw rows.</summary>
 public static class GaiaCatalog
 {
 	private static readonly Lazy<State> Data = new(Build);
@@ -16,11 +15,8 @@ public static class GaiaCatalog
 
 	public static IReadOnlyList<RawCommand> Raw => RawCommands.All;
 
-	public static int EntryCount => Bindings.Count + Raw.Count;
-
 	public static IEnumerable<ISettingBinding> ByGroup(SettingGroup group) => Bindings.Where(b => b.Group == group);
 
-	/// <summary>Finds bindings and/or the raw row for a command word (type bits ignored).</summary>
 	public static CatalogMatch? Lookup(GaiaVendor vendor, ushort command)
 	{
 		var bindings = Registry.ByCommand(vendor, command);
@@ -28,7 +24,6 @@ public static class GaiaCatalog
 		return bindings.Count == 0 && raw is null ? null : new CatalogMatch(bindings, raw);
 	}
 
-	/// <summary>Safety class for sending <paramref name="command"/>: SET word → binding safety, GET word → Read, raw → its class.</summary>
 	public static SafetyClass SafetyOf(GaiaVendor vendor, ushort command)
 	{
 		var match = Lookup(vendor, command);

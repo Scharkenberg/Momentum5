@@ -5,11 +5,12 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:svc="using:Momentum5.App.Services">
 	<Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource InnerSpacing}" MinHeight="{ThemeResource RowMinHeight}">
-		<StackPanel VerticalAlignment="Center" Spacing="2">
-			<TextBlock Text="{x:Bind Title, Mode=OneWay}" TextWrapping="Wrap" />
-			<TextBlock Style="{StaticResource CaptionStyle}" Text="{x:Bind Description, Mode=OneWay}" TextWrapping="Wrap" Visibility="{x:Bind svc:UiFn.Vis(Description), Mode=OneWay}" />
-			<TextBlock Text="{x:Bind Warning, Mode=OneWay}" Foreground="{ThemeResource SystemFillColorCautionBrush}" TextWrapping="Wrap" Visibility="{x:Bind svc:UiFn.Vis(Warning), Mode=OneWay}" />
+		<StackPanel VerticalAlignment="Center" Spacing="2" Margin="0,3">
+			<TextBlock x:Name="Label" Text="{x:Bind Title, Mode=OneWay}" TextWrapping="Wrap" />
+			<TextBlock x:Name="Note" Style="{StaticResource CaptionStyle}" Text="{x:Bind Description, Mode=OneWay}" TextWrapping="Wrap" Visibility="{x:Bind svc:UiFn.Vis(Description), Mode=OneWay}" />
+			<TextBlock x:Name="Why" Style="{StaticResource CaptionStyle}" Text="{x:Bind Reason, Mode=OneWay}" Visibility="Collapsed" />
+			<TextBlock Text="{x:Bind Warning, Mode=OneWay}" Style="{StaticResource WarningStyle}" Visibility="{x:Bind svc:UiFn.Vis(Warning), Mode=OneWay}" AutomationProperties.LiveSetting="Polite" />
 		</StackPanel>
-		<ToggleSwitch Grid.Column="1" IsOn="{x:Bind IsOn, Mode=TwoWay}" OnContent="" OffContent="" MinWidth="0" VerticalAlignment="Center" />
+		<ToggleSwitch x:Name="Switch" Grid.Column="1" IsOn="{x:Bind IsOn, Mode=TwoWay}" Toggled="Switch_Toggled" AutomationProperties.Name="{x:Bind Title, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind Help(Description, Reason), Mode=OneWay}" OnContent="" OffContent="" MinWidth="0" Margin="0,-4,-12,-4" VerticalAlignment="Center" />
 	</Grid>
 </UserControl>

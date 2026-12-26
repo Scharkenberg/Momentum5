@@ -22,8 +22,3 @@ public interface IAdvertisementSource
 
 	void StopWatching();
 }
-
-public interface IBatteryFallback
-{
-	ValueTask<int?> TryReadPercentAsync(ulong address, CancellationToken ct);
-}

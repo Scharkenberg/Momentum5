@@ -3,7 +3,7 @@ using Momentum5.Core.Settings;
 
 namespace Momentum5.Protocol.Bindings;
 
-/// <summary>Multipoint. Formats are from M4 notes; the M5 capture shows a different family (150D/150E): verify on hardware.</summary>
+/// <summary>Formats from M4 notes; the M5 answers a different family (150D/150E).</summary>
 public static class ConnectionBindings
 {
 	private static readonly TimeSpan Slow = TimeSpan.FromSeconds(9);
@@ -11,7 +11,6 @@ public static class ConnectionBindings
 	private static readonly IPayloadFormat<PairedDevice> PairedInfoFormat =
 		PayloadFormat.Create<PairedDevice>(DecodePairedInfo, EncodePairedInfo);
 
-	// ConnectPaired carries only the index byte (added by the binding); the value is a dummy.
 	private static readonly IPayloadFormat<bool> ActionFormat =
 		PayloadFormat.Create<bool>(DecodeAction, EncodeAction);
 

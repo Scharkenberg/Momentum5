@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Momentum5.Core.Domain;
 using Momentum5.Core.Settings;
 
@@ -20,17 +21,18 @@ public static class EqBindings
 	private static readonly IPayloadFormat<int> FreqFormat =
 		PayloadFormat.Create<int>(DecodeFreq, EncodeFreq);
 
-	// X-04: 100D/100F payload semantics are UNVERIFIED (ref/01 status U) — only the raw first byte is
-	// exposed, no interpretation (e.g. sbyte/10 for Q) until R-04/R-05 confirm the shape; no SET exists.
-	private static readonly IPayloadFormat<int> RawByteFormat =
-		PayloadFormat.Create<int>(DecodeRawByte, EncodeRawByte);
+	// 100F answers [band][type].
+	private static readonly IPayloadFormat<int> FilterFormat =
+		PayloadFormat.Create<int>(DecodeFilter, EncodeFilter);
 
 	private static readonly IPayloadFormat<SoundMode> SoundModeFormat =
 		PayloadFormat.Create<SoundMode>(DecodeSoundMode, EncodeSoundMode);
 
-	// Personalization (3) is readable but never writable.
-	private static readonly IPayloadFormat<SoundMode> SoundModeSetFormat =
-		PayloadFormat.Create<SoundMode>(DecodeSoundMode, EncodeSoundModeWrite);
+	private static readonly IPayloadFormat<FloatSet> FloatSetFormat =
+		PayloadFormat.Create<FloatSet>(DecodeFloats, EncodeFloats);
+
+	private static readonly IPayloadFormat<PersonalGains> PersonalGainsFormat =
+		PayloadFormat.Create<PersonalGains>(DecodePersonalGains, EncodePersonalGains);
 
 	public static IReadOnlyList<ISettingBinding> All { get; } = Build();
 
@@ -48,16 +50,27 @@ public static class EqBindings
 			Keys.EqBandFreq(0), SettingGroup.Eq, 0x100B, null, FreqFormat, indexed: true,
 			errorMapper: MapBandError, samples: [90, 325, 1500, 2500, 4500, 8000, 13000, 16000]),
 		Bind.Create(
-			Keys.EqBandQ(0), SettingGroup.Eq, 0x100D, null, RawByteFormat, indexed: true,
-			errorMapper: MapBandError, samples: [4, 7, 10]),
+			Keys.EqBandQ(0), SettingGroup.Eq, 0x100D, null, FreqFormat, indexed: true,
+			errorMapper: MapBandError, samples: [2048, 2908]),
 		Bind.Create(
-			Keys.EqBandFilterType(0), SettingGroup.Eq, 0x100F, null, RawByteFormat, indexed: true,
-			errorMapper: MapBandError, samples: [0, 1, 3]),
+			Keys.EqBandFilterType(0), SettingGroup.Eq, 0x100F, null, FilterFormat, indexed: true,
+			errorMapper: MapBandError, samples: [14]),
 		Bind.Create(Keys.BassBoost, SettingGroup.Eq, 0x1009, 0x1008, Codecs.Bool, samples: [false, true]),
 		Bind.Create(
-			Keys.SoundMode, SettingGroup.Sound, 0x0804, 0x0803, SoundModeFormat, setFormat: SoundModeSetFormat,
+			Keys.SoundMode, SettingGroup.Sound, 0x0804, 0x0803, SoundModeFormat, push: 0x0884,
 			busyGrace: Grace, samples: [SoundMode.GraphicEq, SoundMode.Off, SoundMode.SpeechClarity]),
-		Bind.Create(Keys.PersonalizationState, SettingGroup.Sound, 0x2001, null, Codecs.U8, samples: [(byte)0]),
+		Bind.Create(
+			Keys.PersonalizationState, SettingGroup.Sound, 0x2001, null, Codecs.ByteEnum<PersonalState>(), push: 0x2081,
+			samples: [PersonalState.Standby, PersonalState.None, PersonalState.Active]),
+		Bind.Create(
+			Keys.PersonalThresholds, SettingGroup.Sound, 0x2003, 0x2002, FloatSetFormat,
+			samples: [new FloatSet(-61, -25, -62, -26, -63, -27)]),
+		Bind.Create(
+			Keys.PersonalRatios, SettingGroup.Sound, 0x2005, 0x2004, FloatSetFormat,
+			samples: [new FloatSet(1.3f, 1.2f, 1, 1, 1, 1)]),
+		Bind.Create(
+			Keys.PersonalGains, SettingGroup.Sound, 0x2007, 0x2006, PersonalGainsFormat,
+			samples: [new PersonalGains(1, 0, 3, 7, 6)]),
 	];
 
 	private static Exception? MapBandError(byte reason, int index) =>
@@ -173,30 +186,15 @@ public static class EqBindings
 		return true;
 	}
 
-	// UNVERIFIED payload: one byte → the value; two or more → the first byte (kept raw, page labels it "raw").
-	private static bool DecodeRawByte(ReadOnlySpan<byte> payload, int index, out int value)
+	private static bool DecodeFilter(ReadOnlySpan<byte> payload, int index, out int value)
 	{
-		if (payload.Length >= 1)
-		{
-			value = payload[0];
-			return true;
-		}
-
-		value = 0;
-		return false;
+		value = payload.Length == 2 ? payload[1] : 0;
+		return payload.Length == 2 && payload[0] == index;
 	}
 
-	// No SET command exists for 100D/100F; encoding only serves the fake device's response path.
-	private static bool EncodeRawByte(int value, int index, out byte[] payload, out string? error)
+	private static bool EncodeFilter(int value, int index, out byte[] payload, out string? error)
 	{
-		if (value is < byte.MinValue or > byte.MaxValue)
-		{
-			payload = [];
-			error = "Raw byte out of range.";
-			return false;
-		}
-
-		payload = [(byte)value];
+		payload = [(byte)index, (byte)value];
 		error = null;
 		return true;
 	}
@@ -220,15 +218,48 @@ public static class EqBindings
 		return true;
 	}
 
-	private static bool EncodeSoundModeWrite(SoundMode value, int index, out byte[] payload, out string? error)
+	private static bool DecodeFloats(ReadOnlySpan<byte> payload, int index, out FloatSet value)
 	{
-		if (value == SoundMode.Personalization)
+		value = payload.Length == 24
+			? new FloatSet(Single(payload, 0), Single(payload, 1), Single(payload, 2), Single(payload, 3), Single(payload, 4), Single(payload, 5))
+			: new FloatSet(0, 0, 0, 0, 0, 0);
+		return payload.Length == 24;
+	}
+
+	private static bool EncodeFloats(FloatSet value, int index, out byte[] payload, out string? error)
+	{
+		payload = Singles([value.A, value.B, value.C, value.D, value.E, value.F], 0);
+		error = null;
+		return true;
+	}
+
+	private static bool DecodePersonalGains(ReadOnlySpan<byte> payload, int index, out PersonalGains value)
+	{
+		value = payload.Length == 14
+			? new PersonalGains(Single(payload, 0), Single(payload, 1), Single(payload, 2), payload[12], payload[13])
+			: new PersonalGains(0, 0, 0, 0, 0);
+		return payload.Length == 14;
+	}
+
+	private static bool EncodePersonalGains(PersonalGains value, int index, out byte[] payload, out string? error)
+	{
+		payload = Singles([value.Low, value.Mid, value.High], 2);
+		payload[12] = value.X;
+		payload[13] = value.Y;
+		error = null;
+		return true;
+	}
+
+	private static float Single(ReadOnlySpan<byte> payload, int i) => BinaryPrimitives.ReadSingleBigEndian(payload[(i * 4)..]);
+
+	private static byte[] Singles(ReadOnlySpan<float> values, int extra)
+	{
+		var bytes = new byte[(values.Length * 4) + extra];
+		for (var i = 0; i < values.Length; i++)
 		{
-			payload = [];
-			error = "Personalization cannot be selected from here; use Sound Personalization.";
-			return false;
+			BinaryPrimitives.WriteSingleBigEndian(bytes.AsSpan(i * 4), values[i]);
 		}
 
-		return EncodeSoundMode(value, index, out payload, out error);
+		return bytes;
 	}
 }

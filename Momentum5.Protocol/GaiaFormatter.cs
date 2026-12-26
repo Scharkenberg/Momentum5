@@ -10,7 +10,6 @@ public enum FrameDirection
 	Rx,
 }
 
-/// <summary>Pure, catalog-resolved one-line frame descriptions for logs and DevTools.</summary>
 public static class GaiaFormatter
 {
 	public static string Hex(ReadOnlySpan<byte> bytes) =>

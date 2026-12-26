@@ -6,15 +6,18 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:vm="using:Momentum5.App.ViewModels">
 	<Grid Margin="{ThemeResource PageMargin}" RowSpacing="8">
+		<Grid.ColumnDefinitions>
+			<ColumnDefinition MaxWidth="{StaticResource PageColumnWidth}" />
+		</Grid.ColumnDefinitions>
 		<Grid.RowDefinitions>
 			<RowDefinition Height="Auto" />
 			<RowDefinition Height="Auto" />
 			<RowDefinition Height="Auto" />
 			<RowDefinition Height="*" />
 		</Grid.RowDefinitions>
-		<TextBlock Text="BLE adverts" Style="{StaticResource PageTitleStyle}" />
+		<cp:PageHeader Text="Nearby devices" />
 		<TextBlock Style="{StaticResource CaptionStyle}" Grid.Row="1" Text="{x:Bind Vm.Status, Mode=OneWay}" TextWrapping="Wrap" />
-		<Button Grid.Row="2" Command="{x:Bind Vm.ScanCommand}" ToolTipService.ToolTip="Scan nearby (8 s)" AutomationProperties.Name="Scan nearby" HorizontalAlignment="Left" Style="{StaticResource IconButtonStyle}"><FontIcon Glyph="&#xE721;" /></Button>
+		<Button Grid.Row="2" Command="{x:Bind Vm.ScanCommand}" Content="Scan" ToolTipService.ToolTip="Scan for 8 seconds" HorizontalAlignment="Left" />
 		<ListView Grid.Row="3" ItemsSource="{x:Bind Vm.Rows}" SelectionMode="None">
 			<ListView.ItemTemplate>
 				<DataTemplate x:DataType="vm:SightingRow">

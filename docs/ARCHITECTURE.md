@@ -17,11 +17,11 @@ All projects sit flat under the repo root
 
 | Project | TFM | References | Contents |
 |---|---|---|---|
-| `Momentum5.Core` | `net11.0` | — (BCL only) | Transport and settings contracts, `BtError`, `SettingKey<T>`, domain value types, safety token types. |
+| `Momentum5.Core` | `net11.0` | — (BCL only) | Transport and settings contracts, `BtError`, `SettingKey<T>`, domain value types. |
 | `Momentum5.Protocol` | `net11.0` | Core | `GaiaFrame`, deframer with resync, command words, codecs, typed bindings, `GaiaCatalog`, notification map, `M5Profile`, formatter. |
-| `Momentum5.Client` | `net11.0` | Core, Protocol | `GaiaLink`, `CommandPipeline`, `SafetyGate`, `ConsentService`, handshake, `HeadsetStateStore`, `SettingService`, `ConnectionSupervisor`, frame taps, persistence, firmware update check/prepare. No WinRT. |
+| `Momentum5.Client` | `net11.0` | Core, Protocol | `GaiaLink`, `CommandPipeline`, `SafetyGate`, handshake, `HeadsetStateStore`, `SettingService`, `ConnectionSupervisor`, frame taps, persistence, the pipe `m5ctl` uses to work through the running app. No WinRT. |
 | `Momentum5.Simulation` | `net11.0` | Core, Protocol | `LoopbackTransport` + `FakeM5` — the fake headset used by tests, `m5ctl --simulate`, and design-time data. |
-| `Momentum5.Transport.Rfcomm` | `$(WinTfm)` | Core | WinRT RFCOMM GAIA transport, Classic presence, radio monitor, HFP battery fallback. |
+| `Momentum5.Transport.Rfcomm` | `$(WinTfm)` | Core | WinRT RFCOMM GAIA transport, Classic presence, radio monitor, the battery level Windows knows. |
 | `Momentum5.Transport.Ble` | `$(WinTfm)` | Core | GATT explorer, BLE advertisement presence. |
 | `Momentum5.App` | `$(WinTfm)` | all six above | WinUI 3 app; composition root; no business logic. |
 | `Momentum5.Cli` (`m5ctl`) | `$(WinTfm)` | Core, Protocol, Client, Simulation, Transport.Rfcomm | CLI; composition root. |

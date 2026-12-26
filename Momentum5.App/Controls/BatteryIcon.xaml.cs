@@ -6,7 +6,6 @@ using Microsoft.UI.Xaml.Media;
 
 namespace Momentum5.App.Controls;
 
-/// <summary>Crisp battery gauge: outline, proportional fill (green while charging, red when low) and a bolt while charging.</summary>
 public sealed partial class BatteryIcon : UserControl
 {
 	private const double MaxFill = 18.667;
@@ -57,7 +56,9 @@ public sealed partial class BatteryIcon : UserControl
 		Cap.Background = fg;
 		Body.Opacity = Cap.Opacity = HasValue ? 1 : 0.5;
 		Fill.Width = HasValue ? Math.Round(Math.Max(percent > 0 ? 2 : 0, MaxFill * percent / 100.0)) : 0;
-		Fill.Background = Charging && HasValue ? Green : percent <= 15 && HasValue ? Red : fg;
+		var contrast = Services.UiFn.HighContrast;
+		Fill.Background = contrast ? fg : Charging && HasValue ? Green : percent <= 15 && HasValue ? Red : fg;
+		Bolt.Foreground = contrast && Percent > 50 && Application.Current.Resources["SystemControlBackgroundAltHighBrush"] is Brush back ? back : contrast ? fg : new SolidColorBrush(Colors.White);
 		Bolt.Visibility = Charging && HasValue ? Visibility.Visible : Visibility.Collapsed;
 	}
 }

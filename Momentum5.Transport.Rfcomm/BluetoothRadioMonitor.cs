@@ -3,7 +3,6 @@ using Windows.Devices.Radios;
 
 namespace Momentum5.Transport.Rfcomm;
 
-/// <summary>Bluetooth radio on/off via <c>Windows.Devices.Radios</c>. No Bluetooth radio counts as off.</summary>
 public sealed class BluetoothRadioMonitor : IRadioMonitor, IDisposable
 {
 	private readonly Lock _gate = new();

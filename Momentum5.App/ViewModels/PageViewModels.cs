@@ -14,7 +14,6 @@ using Momentum5.Core.Settings;
 
 namespace Momentum5.App.ViewModels;
 
-/// <summary>Owns the <see cref="SettingViewModel{T}"/> instances a page creates and disposes them with the page.</summary>
 public abstract class PageViewModelBase : ViewModelBase
 {
 	private readonly List<IDisposable> _owned = [];
@@ -24,9 +23,9 @@ public abstract class PageViewModelBase : ViewModelBase
 
 	protected AppServices Services { get; }
 
-	protected SettingViewModel<T> Make<T>(SettingKey<T> key, Action<string>? error = null, int debounceMs = 300)
+	protected SettingViewModel<T> Make<T>(SettingKey<T> key, Action<string>? error = null, int debounceMs = SettingViewModel<T>.SliderDelayMs, Func<T, Task>? before = null)
 	{
-		var vm = new SettingViewModel<T>(key, Services.Settings, Services.Store, Services.Ui, error ?? Services.ReportError) { DebounceMs = debounceMs };
+		var vm = new SettingViewModel<T>(key, Services.Settings, Services.Store, Services.Ui, error ?? Services.ReportError) { DebounceMs = debounceMs, Before = before };
 		_owned.Add(vm);
 		return vm;
 	}
@@ -44,27 +43,125 @@ public abstract class PageViewModelBase : ViewModelBase
 	}
 }
 
-/// <summary>U-08: immersive audio, head tracking, battery protection.</summary>
-public sealed class SpatialViewModel : PageViewModelBase
+public sealed partial class SpatialViewModel : PageViewModelBase
 {
 	private string? _banner;
+	private bool _showPosition;
+	private bool _streaming;
 
 	public SpatialViewModel(AppServices services)
 		: base(services)
 	{
-		Immersive = Make(Keys.ImmersiveAudio, ShowBanner);
+		Immersive = Make(Keys.ImmersiveAudio, ShowBanner, before: on => SoundRules.BeforeImmersiveAsync(Services, on));
+		Room = Make(Keys.RoomEffect);
 		HeadTracking = Make(Keys.HeadTracking);
 		Immersive.PropertyChanged += (_, e) =>
 		{
 			if (e.PropertyName == nameof(Immersive.Value))
 			{
-				OnPropertyChanged(nameof(HeadTrackingHint));
 				Banner = null;
+				_ = StreamAsync();
 			}
 		};
+		HeadTracking.PropertyChanged += (_, _) => _ = StreamAsync();
 	}
 
 	public SettingViewModel<bool> Immersive { get; }
+
+	/// <summary>0..100. The official app has it, but hides it for the M5, so it is only shown in developer mode.</summary>
+	public SettingViewModel<int> Room { get; }
+
+	public bool ShowRoom => Services.Current.DevModeUnlocked;
+
+	public string TrackingReason => Services.Store.Current.TryGet(Keys.ImmersiveAudio, out _) ? "Needs immersive audio." : string.Empty;
+
+	public string PositionReason => Services.Store.Current.TryGet(Keys.HeadTracking, out _) ? "Needs head tracking." : string.Empty;
+
+	/// <summary>Shows the live head position; the headset only sends it while this is on.</summary>
+	public bool ShowPosition
+	{
+		get => _showPosition;
+		set
+		{
+			if (SetProperty(ref _showPosition, value))
+			{
+				_ = StreamAsync();
+			}
+		}
+	}
+
+	private int Yaw => Services.Store.Current.TryGet(Keys.HeadOrientation, out var o) ? o.Yaw : 0;
+
+	public double DialAngle => -Yaw;
+
+	public string PositionText => Yaw switch
+	{
+		> 10 => "Turned left. The sound is louder in your right ear.",
+		< -10 => "Turned right. The sound is louder in your left ear.",
+		_ => "Facing the sound. Both ears hear the same.",
+	};
+
+	public bool PositionVisible => _streaming;
+
+	protected override void OnStateChanged(HeadsetSnapshot snapshot)
+	{
+		if (_streaming && Services.Supervisor.Current is null)
+		{
+			_streaming = false; // the link closed; the position starts again with the next one
+			OnPropertyChanged(nameof(PositionVisible));
+		}
+
+		OnPropertyChanged(nameof(DialAngle));
+		OnPropertyChanged(nameof(TrackingReason));
+		OnPropertyChanged(nameof(PositionReason));
+		OnPropertyChanged(nameof(PositionText));
+	}
+
+	protected override void OnDisposed()
+	{
+		_showPosition = false;
+		_ = StreamAsync();
+		base.OnDisposed();
+	}
+
+	private bool _onScreen = true;
+
+	/// <summary>The headset stops sending its position while nobody can see it (minimised or in the tray).</summary>
+	public bool OnScreen
+	{
+		get => _onScreen;
+		set
+		{
+			if (value != _onScreen)
+			{
+				_onScreen = value;
+				_ = StreamAsync();
+			}
+		}
+	}
+
+	private async Task StreamAsync()
+	{
+		var want = _showPosition && _onScreen && Immersive.Value && HeadTracking.Value;
+		if (want == _streaming || Services.Supervisor.Current is not { } session)
+		{
+			return;
+		}
+
+		_streaming = want;
+		OnPropertyChanged(nameof(PositionVisible));
+		try
+		{
+			await HeadsetActions.StreamOrientationAsync(session, want, CancellationToken.None).ConfigureAwait(true);
+		}
+		catch (Exception ex) when (ex is not OperationCanceledException)
+		{
+			_streaming = false;
+			ShowPosition = false;
+			OnPropertyChanged(nameof(PositionVisible));
+			Services.ReportError("Couldn't show the head position.", ex);
+		}
+	}
 
 	public SettingViewModel<bool> HeadTracking { get; }
 
@@ -82,20 +179,15 @@ public sealed class SpatialViewModel : PageViewModelBase
 
 	public bool HasBanner => _banner is not null;
 
-	public string HeadTrackingHint => Immersive.Value ? string.Empty : "Turn on immersive audio to use head tracking.";
-
 	private void ShowBanner(string message)
 	{
-		Banner = message.Contains("Personalization", StringComparison.OrdinalIgnoreCase)
-			? $"Immersive audio was refused while Sound Personalization is active. Headset said: {message}"
-			: message;
+		Banner = message;
 		Services.ReportError(message);
 	}
 }
 
 public sealed record InfoRow(string Label, string Value);
 
-/// <summary>U-10 (device): info table and rename (UTF-8, at most 16 bytes).</summary>
 public sealed partial class DeviceViewModel : PageViewModelBase
 {
 	public const int MaxNameBytes = 16;
@@ -110,7 +202,6 @@ public sealed partial class DeviceViewModel : PageViewModelBase
 		services.SettingsChanged += OnSettingsChanged;
 		RenameCommand = new AsyncRelayCommand(RenameAsync, () => CanRename);
 		RefreshCommand = new AsyncRelayCommand(RefreshDeviceAsync);
-		_ = RefreshDeviceAsync();
 		Rebuild();
 	}
 
@@ -146,7 +237,8 @@ public sealed partial class DeviceViewModel : PageViewModelBase
 
 	public int ByteCount => Encoding.UTF8.GetByteCount(_nameInput);
 
-	public string ByteCountText => $"{ByteCount} / {MaxNameBytes} bytes";
+	/// <summary>Only when the name is too long; letters with accents count double.</summary>
+	public string ByteCountText => ByteCount > MaxNameBytes ? $"Too long by {ByteCount - MaxNameBytes}." : string.Empty;
 
 	public bool CanRename => !_busy && Services.Store.Current.Session is { Trust: not TrustTier.Unknown }
 		&& ByteCount is > 0 and <= MaxNameBytes && _nameInput != CurrentName && Services.Store.Current.TryGet(Keys.LocalName, out _);
@@ -166,7 +258,7 @@ public sealed partial class DeviceViewModel : PageViewModelBase
 		}
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{
-			Message = $"Refresh failed: {ex.Message}";
+			Message = $"Couldn't refresh. {ErrorText.For(ex)}";
 		}
 	}
 
@@ -187,22 +279,15 @@ public sealed partial class DeviceViewModel : PageViewModelBase
 	{
 		var s = Services.Store.Current;
 		var session = s.Session;
-		string Hex(SettingKey<byte[]> k) => s.TryGet(k, out var b) && b.Length > 0 ? Convert.ToHexString(b) : "—";
+		string Hex(SettingKey<byte[]> k) => s.TryGet(k, out var b) && b.Length > 0 ? Convert.ToHexString(b) : "Unknown";
 		var rows = new List<InfoRow>
 		{
-			new("Model", session?.Model ?? "—"),
-			new("Firmware", session?.Firmware ?? "—"),
+			new("Model", session?.Model ?? "Unknown"),
+			new("Firmware", session?.Firmware ?? "Unknown"),
 			new("Hardware revision", Hex(Keys.HwRevision)),
-			new("Serial", session?.Serial is { Length: > 0 } sn ? sn : "—"),
-			new("Features", session is { Features.Count: > 0 } ? string.Join(", ", session.Features) : "—"),
-			new("Trust", session?.Trust.ToString() ?? "—"),
-			new("Name on headset", CurrentName is { Length: > 0 } n ? n : "—"),
+			new("Serial", session?.Serial is { Length: > 0 } sn ? sn : "Unknown"),
+			new("Name on headset", CurrentName is { Length: > 0 } n ? n : "Unknown"),
 		};
-		if (Services.Current.DevModeUnlocked)
-		{
-			rows.Insert(6, new("Transport", session?.TransportId ?? "—"));
-		}
-
 		Info.Clear();
 		foreach (var r in rows)
 		{
@@ -210,7 +295,6 @@ public sealed partial class DeviceViewModel : PageViewModelBase
 		}
 	}
 
-	/// <summary>Called by the page after the user confirmed the dialog.</summary>
 	public async Task RenameAsync()
 	{
 		if (!CanRename)
@@ -223,12 +307,11 @@ public sealed partial class DeviceViewModel : PageViewModelBase
 		try
 		{
 			var r = await Services.Settings.SetAsync(Keys.LocalName, _nameInput, CancellationToken.None).ConfigureAwait(true);
-			Message = r.Verified ? $"Renamed to '{r.Actual}'." : $"The headset did not accept the new name; it still reports '{r.Actual}'. The M5 rename command may differ from the one used here.";
+			Message = r.Verified ? $"Renamed to {r.Actual}." : $"The headset kept the name {r.Actual}.";
 		}
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{
-			Message = $"Rename failed: {ex.Message}";
-			Services.ReportError(Message);
+			Message = $"Couldn't rename it. {ErrorText.For(ex)}";
 		}
 		finally
 		{
@@ -239,15 +322,24 @@ public sealed partial class DeviceViewModel : PageViewModelBase
 	}
 }
 
-public sealed record SlotItem(string Title, string Detail, bool IsConnected)
+public sealed record SlotItem(string Title, string Detail, MultipointDevice Device, bool IsOwn)
 {
-	public string Check => IsConnected ? "\uE73E" : string.Empty;
+	public MultipointDevice? Replaces { get; init; }
+
+	public string LinkText => Device.IsConnected ? "Disconnect" : Replaces is null ? "Connect" : "Switch";
+
+	public string LinkName => Replaces is null || Device.IsConnected ? $"{LinkText} {Title}" : $"Switch to {Title}";
+
+	public string ForgetName => $"Forget {Title}";
+
+	/// <summary>This PC can't drop or forget itself from here.</summary>
+	public bool CanChange => !IsOwn && OwnKnown;
+
+	/// <summary>False when the headset didn't say which entry is this PC; then nothing may be changed.</summary>
+	public bool OwnKnown { get; init; } = true;
 }
 
-/// <summary>
-/// Multipoint list for the M5, which addresses devices by MAC (1409/1413/140D/140E/1414). Read-only: the connect command of this family is unknown.
-/// </summary>
-public sealed class MultipointViewModel : PageViewModelBase
+public sealed partial class MultipointViewModel : PageViewModelBase
 {
 	private string _message = string.Empty;
 	private string _summary = string.Empty;
@@ -255,7 +347,81 @@ public sealed class MultipointViewModel : PageViewModelBase
 	private bool _busy;
 
 	public MultipointViewModel(AppServices services)
-		: base(services) => RefreshCommand = new AsyncRelayCommand(RefreshAsync);
+		: base(services)
+	{
+		Enabled = Make(Keys.Multipoint);
+		Enabled.PropertyChanged += (_, e) =>
+		{
+			if (e.PropertyName == nameof(Enabled.IsBusy) && !Enabled.IsBusy)
+			{
+				_ = RefreshAsync();
+			}
+		};
+		RefreshCommand = new AsyncRelayCommand(RefreshAsync);
+	}
+
+	public SettingViewModel<bool> Enabled { get; }
+
+	public Task ToggleAsync(SlotItem item) => SendAsync(item, async s =>
+	{
+		if (item.Device.IsConnected)
+		{
+			Message = $"Disconnecting {item.Title}...";
+			await HeadsetActions.DisconnectAsync(s, item.Device.Address, CancellationToken.None).ConfigureAwait(true);
+			return null;
+		}
+
+		if (item.Replaces is { } other)
+		{
+			Message = $"Switching to {item.Title}...";
+			return await HeadsetActions.SwitchAsync(s, other.Address, item.Device.Address, CancellationToken.None).ConfigureAwait(true) switch
+			{
+				SwitchOutcome.Switched => null,
+				SwitchOutcome.Back => $"{item.Title} didn't answer. {other.Name} is connected again.",
+				_ => $"{item.Title} didn't answer, and {other.Name} didn't come back.",
+			};
+		}
+
+		Message = $"Connecting {item.Title}...";
+		return await HeadsetActions.ConnectAsync(s, item.Device.Address, CancellationToken.None).ConfigureAwait(true)
+			? null
+			: $"{item.Title} didn't answer. Check that its Bluetooth is on and that it is nearby.";
+	});
+
+	public Task ForgetAsync(SlotItem item) => SendAsync(item, async s =>
+	{
+		Message = $"Forgetting {item.Title}...";
+		await HeadsetActions.ForgetAsync(s, item.Device, CancellationToken.None).ConfigureAwait(true);
+		return null;
+	});
+
+	private async Task SendAsync(SlotItem item, Func<ActiveSession, Task<string?>> send)
+	{
+		if (_busy || !item.CanChange || Services.Supervisor.Current is not { } session)
+		{
+			return;
+		}
+
+		string? failure = null;
+		_busy = true;
+		try
+		{
+			failure = await send(session).ConfigureAwait(true);
+			Message = failure ?? "Updating the list...";
+			await Task.Delay(1500).ConfigureAwait(true); // the list lags behind the radio
+		}
+		catch (Exception ex) when (ex is not OperationCanceledException)
+		{
+			failure = $"{item.Title}: {ErrorText.For(ex)}";
+		}
+		finally
+		{
+			_busy = false;
+		}
+
+		await RefreshAsync().ConfigureAwait(true);
+		Message = failure ?? Message;
+	}
 
 	public ObservableCollection<SlotItem> Slots { get; } = [];
 
@@ -299,21 +465,25 @@ public sealed class MultipointViewModel : PageViewModelBase
 			var table = await MultipointReader.ReadAsync(session, CancellationToken.None).ConfigureAwait(true);
 			Trace = table.Trace;
 			Slots.Clear();
+			var ownKnown = table.Devices.Any(d => d.Address == table.Current);
+			var full = table.Devices.Count(d => d.IsConnected) >= table.MaxConnections;
+			var other = full ? table.Devices.FirstOrDefault(d => d.IsConnected && d.Address != table.Current) : null;
 			foreach (var d in table.Devices.OrderByDescending(x => x.IsConnected))
 			{
 				var own = table.Current is { } c && c == d.Address;
-				var name = d.Name.Length > 0 ? d.Name : "(unnamed)";
+				var name = d.Name.Length > 0 ? d.Name : "Unnamed device";
 				var state = d.IsConnected ? "Connected" : "Paired";
-				Slots.Add(new SlotItem(own ? $"{name} (this PC)" : name, $"{state} · {AppServices.FormatAddress(d.Address)}", d.IsConnected));
+				Slots.Add(new SlotItem(own && name != "This PC" ? $"{name} (this PC)" : name, Services.Current.DevModeUnlocked || d.Name.Length == 0 ? $"{state}, {AppServices.FormatAddress(d.Address)}" : state, d, own) { OwnKnown = ownKnown, Replaces = other });
 			}
 
-			Summary = table.MaxConnections is { } m ? $"Multipoint: up to {m} devices at once · {table.Devices.Count} paired" : $"{table.Devices.Count} paired device(s)";
-			Message = table.Devices.Count == 0 ? "The headset returned no devices; see the raw trace below." : string.Empty;
+			Summary = table.MaxConnections is { } m ? $"Up to {m} at once, {table.Devices.Count} paired" : table.Devices.Count == 1 ? "1 paired" : $"{table.Devices.Count} paired";
+			Message = table.Devices.Count == 0 ? "The headset returned no devices."
+				: ownKnown ? string.Empty
+				: "The headset didn't say which of these is this PC, so they can't be changed now. Try Refresh.";
 		}
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{
-			Message = $"Could not read the table: {ex.Message}";
-			Services.ReportError(Message);
+			Message = "The headset didn't send its list. Try Refresh.";
 		}
 		finally
 		{

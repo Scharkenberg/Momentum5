@@ -4,8 +4,6 @@ namespace Momentum5.Core.Domain;
 
 public readonly record struct FirmwareVersion(int Major, int Minor, int Patch) : IComparable<FirmwareVersion>
 {
-	public bool IsAtLeast(FirmwareVersion other) => CompareTo(other) >= 0;
-
 	public int CompareTo(FirmwareVersion other)
 	{
 		var c = Major.CompareTo(other.Major);

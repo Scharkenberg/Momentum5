@@ -9,20 +9,19 @@ var root = new RootCommand("m5ctl - MOMENTUM 5 Wireless control")
 {
 	probe,
 	StatusCommands.List(g),
-	StatusCommands.Status(g),
+	GetSet.Status(g),
 	StatusCommands.Watch(g),
 	GetSet.Get(g),
 	GetSet.Set(g),
+	GetSet.Toggle(g),
 	GetSet.Eq(g),
 	GetSet.KeysCommand(g),
-	Matrix.Build(g),
 	SelfTest.Build(g),
 	Diagnostics.Presence(g),
 	Diagnostics.BatteryCheck(g),
 	Diagnostics.Ble(g),
-	Diagnostics.HfpDump(g),
 	Gatt.Build(g),
-	Multipoint.Build(g),
+	GetSet.Multipoint(g),
 };
 foreach (var option in g.All)
 {

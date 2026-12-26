@@ -7,13 +7,8 @@ using Momentum5.App.Services;
 
 namespace Momentum5.App.Hotkeys;
 
-public sealed record HotkeyBinding(QuickAction Action, string Gesture);
-
-/// <summary>
-/// Global hotkeys via RegisterHotKey. WM_HOTKEY is received through a window subclass on the shell's HWND, which keeps
-/// working while the window is hidden in the tray. Failures (e.g. combination taken by another app) are kept in <see cref="Status"/>.
-/// </summary>
-public sealed class HotkeyService : IDisposable
+/// <summary>WM_HOTKEY arrives through a subclass of the shell window, which also works while it is in the tray.</summary>
+public sealed partial class HotkeyService : IDisposable
 {
 	private const uint ModAlt = 0x1;
 	private const uint ModControl = 0x2;
@@ -45,19 +40,17 @@ public sealed class HotkeyService : IDisposable
 	public static IReadOnlyDictionary<QuickAction, string> Defaults { get; } = new Dictionary<QuickAction, string>
 	{
 		[QuickAction.Anc] = "Win+Alt+A",
-		[QuickAction.Transparency] = "Win+Alt+T",
+		[QuickAction.Transparency] = "Win+Alt+P", // Win+Alt+T is Xbox Game Bar's
 		[QuickAction.Immersive] = "Win+Alt+I",
 	};
 
 	public event EventHandler? StatusChanged;
 
-	/// <summary>Per action: "Registered", "Disabled" or the failure reason.</summary>
 	public IReadOnlyDictionary<QuickAction, string> Status => _status;
 
 	public static string GestureFor(AppServices services, QuickAction action) =>
 		services.Current.Hotkeys.TryGetValue(QuickActions.Id(action), out var g) ? g : Defaults[action];
 
-	/// <summary>Parses "Win+Alt+A", "Ctrl+Shift+F5". Requires at least one modifier and exactly one key.</summary>
 	public static bool TryParse(string? gesture, out uint modifiers, out uint key)
 	{
 		modifiers = 0;
@@ -115,7 +108,24 @@ public sealed class HotkeyService : IDisposable
 		return false;
 	}
 
-	public void Reload()
+	private bool _suspended;
+
+	public void Suspend()
+	{
+		_suspended = true;
+		Unregister();
+	}
+
+	public void Resume()
+	{
+		if (_suspended)
+		{
+			_suspended = false;
+			Reload();
+		}
+	}
+
+	private void Unregister()
 	{
 		foreach (var id in _registered.Keys)
 		{
@@ -123,6 +133,11 @@ public sealed class HotkeyService : IDisposable
 		}
 
 		_registered.Clear();
+	}
+
+	public void Reload()
+	{
+		Unregister();
 		_status.Clear();
 		var id2 = 1;
 		foreach (var action in Enum.GetValues<QuickAction>())
@@ -136,7 +151,7 @@ public sealed class HotkeyService : IDisposable
 
 			if (!TryParse(gesture, out var mods, out var key))
 			{
-				_status[action] = $"Invalid gesture '{gesture}' (example: Win+Alt+A)";
+				_status[action] = $"{gesture} needs Ctrl, Win, Alt or Shift and one letter, digit or F key.";
 				continue;
 			}
 
@@ -149,7 +164,7 @@ public sealed class HotkeyService : IDisposable
 			else
 			{
 				var error = Marshal.GetLastWin32Error();
-				_status[action] = error == 1409 ? $"{gesture} is already used by another app" : $"Registration failed (Win32 error {error})";
+				_status[action] = error == 1409 ? $"Another app already uses {gesture}." : $"Couldn't set {gesture}. Error {error}.";
 			}
 		}
 

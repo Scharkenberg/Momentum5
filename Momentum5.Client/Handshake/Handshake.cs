@@ -3,26 +3,17 @@ using Momentum5.Protocol;
 
 namespace Momentum5.Client;
 
-public sealed record HandshakeOptions
-{
-	public NotificationOptions Notifications { get; init; } = new();
-}
-
-/// <summary>ref/00 §5: api version → features → model (gate) → firmware (trust) → serial → hw rev → registrations.</summary>
 public sealed class Handshake(
 	CommandPipeline pipeline,
 	NotificationHub hub,
 	SessionContext context,
-	HandshakeOptions? options = null,
+	bool developer = false,
 	Action<string>? log = null)
 {
 	private const int MaxFeaturePages = 4;
 
-	/// <exception cref="UnsupportedDeviceException">Model is not an M5AEBT*.</exception>
 	public async Task<SessionInfo> RunAsync(string transportId, CancellationToken ct)
 	{
-		options ??= new HandshakeOptions();
-
 		await TryAsync("api version", () => pipeline.ExecuteAsync(GaiaVendor.Qualcomm, 0x0000, ReadOnlyMemory<byte>.Empty, null, ct).AsTask())
 			.ConfigureAwait(false);
 		var features = await ReadFeaturesAsync(ct).ConfigureAwait(false);
@@ -35,20 +26,20 @@ public sealed class Handshake(
 
 		var firmware = await pipeline.GetAsync(Keys.Firmware, ct).ConfigureAwait(false);
 		var decision = M5Profile.Evaluate(model, firmware);
-		context.Trust = decision.Trust;
-		log?.Invoke($"{model} fw {firmware.Major}.{firmware.Minor}.{firmware.Patch}: {decision.Trust} ({decision.Reason})");
+		var trust = developer && decision.Trust == TrustTier.Unknown ? TrustTier.Compatible : decision.Trust;
+		context.Trust = trust;
+		log?.Invoke($"{model} fw {firmware.Major}.{firmware.Minor}.{firmware.Patch}: {trust} ({decision.Reason})");
 
 		var serial = string.Empty;
 		await TryAsync("serial", async () => serial = await pipeline.GetAsync(Keys.Serial, ct).ConfigureAwait(false)).ConfigureAwait(false);
 		await TryAsync("hardware revision", async () => await pipeline.GetAsync(Keys.HwRevision, ct).ConfigureAwait(false)).ConfigureAwait(false);
 
-		var info = new SessionInfo(model, $"{firmware.Major}.{firmware.Minor}.{firmware.Patch}", serial, decision.Trust, transportId)
+		var info = new SessionInfo(model, $"{firmware.Major}.{firmware.Minor}.{firmware.Patch}", serial, trust, transportId)
 		{
 			Features = features,
 		};
-		context.Info = info;
 
-		await hub.RegisterAsync(options.Notifications, ct).ConfigureAwait(false);
+		await hub.RegisterAsync(ct).ConfigureAwait(false);
 		return info;
 	}
 

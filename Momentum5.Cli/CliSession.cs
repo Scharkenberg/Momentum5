@@ -3,25 +3,18 @@ using Momentum5.Core.Settings;
 using Momentum5.Core.Transport;
 using Momentum5.Protocol;
 using Momentum5.Simulation;
-using Momentum5.Transport.Ble;
 using Momentum5.Transport.Rfcomm;
 
 namespace Momentum5.Cli;
 
-/// <summary>Exit codes: 0 ok · 1 connection/device error · 2 usage or invalid value · 3 refused by safety policy.</summary>
-internal sealed class CliException(int exitCode, string message) : Exception(message)
-{
-	public int ExitCode { get; } = exitCode;
-}
-
 internal sealed record CliSettings(bool Json, bool Simulate, string? Address, string Name);
 
-/// <summary>A connected, handshaken headset session for one CLI invocation.</summary>
 internal sealed class CliSession : IAsyncDisposable
 {
 	private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
 
 	private readonly List<IDisposable> _owned;
+	private JsonlFrameTap? _tap;
 
 	private CliSession(ConnectionSupervisor supervisor, HeadsetStateStore store, FakeM5? fake, List<IDisposable> owned)
 	{
@@ -40,16 +33,22 @@ internal sealed class CliSession : IAsyncDisposable
 
 	public FakeM5? Fake { get; }
 
-	public ActiveSession Active => Supervisor.Current ?? throw new CliException(1, "The headset session ended.");
+	public ActiveSession Active => Supervisor.Current ?? throw new CommandException(1, "The headset session ended.");
 
 	public static async Task<CliSession> OpenAsync(CliSettings settings, CancellationToken ct, bool persistent = false)
 	{
+		if (ControlPipe.AppRunning(settings.Simulate))
+		{
+			throw new CommandException(1, "Quit Momentum5 first; this command needs its own connection.");
+		}
+
 		var store = new HeadsetStateStore();
 		ILinkTransport transport;
 		DeviceIdentity target;
 		FakeM5? fake = null;
 		if (settings.Simulate)
 		{
+			ClientPaths.UseSimulatorFolder();
 			var loopback = new LoopbackTransport();
 			fake = new FakeM5();
 			fake.Attach(loopback);
@@ -60,24 +59,24 @@ internal sealed class CliSession : IAsyncDisposable
 		{
 			transport = new RfcommGaiaTransport();
 			target = await DeviceFinder.FindAsync(settings.Address, settings.Name, ct).ConfigureAwait(false)
-				?? throw new CliException(1, "No matching paired device. Use --address (see 'm5ctl list').");
+				?? throw new CommandException(1, "No matching paired device. Use --address (see 'm5ctl list').");
 		}
 
 		var owned = new List<IDisposable>();
-		var options = new SupervisorOptions();
+		var tap = settings.Simulate ? null : new JsonlFrameTap(Path.Combine(JsonlFrameTap.DefaultDirectory, "cli"), keepFiles: 30);
+		var options = new SupervisorOptions { Tap = tap };
 		if (persistent && !settings.Simulate)
 		{
 			var radio = new BluetoothRadioMonitor();
 			var classic = new ClassicPresence { TargetAddress = target.Address };
-			var adverts = new AdvertisementPresence { TargetAddress = target.Address };
-			owned.AddRange([radio, classic, adverts]);
-			options = new SupervisorOptions { Radio = radio, Presence = classic, Advertisements = adverts };
+			owned.AddRange([radio, classic]);
+			options = new SupervisorOptions { Tap = tap, Radio = radio, Presence = classic };
 			classic.Start();
-			adverts.StartWatching();
 			await classic.WatchTargetAsync(target.Address, ct).ConfigureAwait(false);
 		}
 
 		var supervisor = new ConnectionSupervisor([transport], store, options);
+		new ConnectionLog(settings.Simulate ? "m5ctl-sim" : "m5ctl").Attach(supervisor, store);
 		var outcome = new TaskCompletionSource<SessionState>(TaskCreationOptions.RunContinuationsAsynchronously);
 		supervisor.StateChanged += (_, state) =>
 		{
@@ -89,7 +88,7 @@ internal sealed class CliSession : IAsyncDisposable
 		supervisor.SetTarget(target);
 		supervisor.Start();
 
-		var session = new CliSession(supervisor, store, fake, owned);
+		var session = new CliSession(supervisor, store, fake, owned) { _tap = tap };
 		try
 		{
 			var state = await outcome.Task.WaitAsync(persistent ? Timeout.InfiniteTimeSpan : ConnectTimeout, ct).ConfigureAwait(false);
@@ -103,14 +102,14 @@ internal sealed class CliSession : IAsyncDisposable
 				return session;
 			}
 
-			throw new CliException(1, state.Phase == SessionPhase.Unsupported
+			throw new CommandException(1, state.Phase == SessionPhase.Unsupported
 				? state.Detail ?? "Unsupported device."
 				: $"Could not connect: {state.Detail ?? state.Phase.ToString()}");
 		}
 		catch (TimeoutException)
 		{
 			await session.DisposeAsync().ConfigureAwait(false);
-			throw new CliException(1, $"Connect timeout ({ConnectTimeout.TotalSeconds:0} s).");
+			throw new CommandException(1, $"Connect timeout ({ConnectTimeout.TotalSeconds:0} s).");
 		}
 		catch
 		{
@@ -126,6 +125,11 @@ internal sealed class CliSession : IAsyncDisposable
 		{
 			item.Dispose();
 		}
+
+		if (_tap is not null)
+		{
+			await _tap.DisposeAsync().ConfigureAwait(false);
+		}
 	}
 }
 
@@ -137,9 +141,9 @@ internal static class DeviceFinder
 		var all = await presence.GetPairedAsync(ct).ConfigureAwait(false);
 		if (address is not null)
 		{
-			if (!Output.TryParseAddress(address, out var wanted))
+			if (!ValueText.TryParseAddress(address, out var wanted))
 			{
-				throw new CliException(2, $"Invalid --address '{address}'.");
+				throw new CommandException(2, $"Invalid --address '{address}'.");
 			}
 
 			return all.FirstOrDefault(d => d.Address == wanted);
@@ -168,7 +172,7 @@ internal static class DeviceFinder
 		try
 		{
 			Directory.CreateDirectory(ClientPaths.AppData);
-			File.WriteAllText(LastPath, Output.FormatAddress(address));
+			File.WriteAllText(LastPath, ValueText.FormatAddress(address));
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 		{
@@ -181,7 +185,7 @@ internal static class DeviceFinder
 		address = 0;
 		try
 		{
-			return File.Exists(LastPath) && Output.TryParseAddress(File.ReadAllText(LastPath).Trim(), out address);
+			return File.Exists(LastPath) && ValueText.TryParseAddress(File.ReadAllText(LastPath).Trim(), out address);
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 		{

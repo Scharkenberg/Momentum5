@@ -2,10 +2,7 @@ using Momentum5.Core.Settings;
 
 namespace Momentum5.Protocol.Bindings;
 
-/// <summary>
-/// ANC and transparency. The three ANC mode keys share GET 1A01 / push 1A81 (a table of (id,value) pairs)
-/// and SET 1A00 which takes ONE pair. Registration order matters: it is the table order (1, 3, 2).
-/// </summary>
+/// <summary>The three ANC mode keys share GET 1A01 and push 1A81, a table of (id, value) pairs. SET 1A00 takes one pair. The order here is the table order (1, 3, 2).</summary>
 public static class AncBindings
 {
 	private const byte IdAntiWind = 1;

@@ -10,10 +10,6 @@ using WinRT.Interop;
 
 namespace Momentum5.App.Shell;
 
-/// <summary>
-/// Tray quick panel: borderless, always on top, hidden from Alt+Tab and the taskbar, closes itself when it loses focus.
-/// It sits against the taskbar edge (top, bottom, left or right) next to the tray icon and is exactly as tall as its quick controls.
-/// </summary>
 public sealed class FlyoutWindow : Window
 {
 	private const double GapDip = 8;
@@ -32,7 +28,7 @@ public sealed class FlyoutWindow : Window
 		_root.Children.Add(_view);
 		Content = _root;
 		SystemBackdrop = new DesktopAcrylicBackdrop();
-		Title = "Momentum5 quick panel";
+		Title = "Momentum5 quick controls";
 		ExtendsContentIntoTitleBar = false;
 
 		var presenter = OverlappedPresenter.Create();
@@ -60,12 +56,12 @@ public sealed class FlyoutWindow : Window
 		{
 			if (args.WindowActivationState == WindowActivationState.Deactivated)
 			{
+				App.Hotkeys?.Resume();
 				HidePanel();
 			}
 		};
 	}
 
-	/// <summary>Shows the panel next to the tray (or hides it when it is already open).</summary>
 	public void Toggle()
 	{
 		if (AppWindow.IsVisible)
@@ -105,7 +101,6 @@ public sealed class FlyoutWindow : Window
 		Close();
 	}
 
-	/// <summary>Sizes the client area to the quick controls and docks the window to the taskbar edge nearest the anchor (tray click).</summary>
 	private void PlaceAndFit()
 	{
 		var display = DisplayArea.GetFromPoint(_anchor, DisplayAreaFallback.Nearest);

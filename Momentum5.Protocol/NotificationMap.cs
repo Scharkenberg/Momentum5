@@ -6,7 +6,7 @@ public abstract record Notification;
 
 public sealed record SettingNotification(string Name, int Index, object Value, ISettingBinding Binding) : Notification;
 
-/// <summary>A push the catalog does not know (or could not decode). Never dropped: surface it to logs and DevTools.</summary>
+/// <summary>A push the catalog doesn't know or couldn't decode.</summary>
 public sealed record UnknownNotification(GaiaVendor Vendor, ushort Command, ReadOnlyMemory<byte> Payload) : Notification;
 
 public static class NotificationMap

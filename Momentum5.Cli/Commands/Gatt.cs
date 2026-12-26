@@ -1,11 +1,11 @@
 using System.CommandLine;
 using System.Globalization;
 using System.Text.Json;
+using Momentum5.Client;
 using Momentum5.Transport.Ble;
 
 namespace Momentum5.Cli;
 
-/// <summary>Automated BLE/GATT discovery and diagnostics (not project tests). The headset only advertises in pairing mode.</summary>
 internal static class Gatt
 {
 	private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
@@ -48,7 +48,7 @@ internal static class Gatt
 			{
 				if (!BleAddress.TryParse(text, out var addr))
 				{
-					throw new CliException(2, $"Invalid --le '{text}'.");
+					throw new CommandException(2, $"Invalid --le '{text}'.");
 				}
 
 				target = new GattTarget(addr, null, "manual");
@@ -57,7 +57,7 @@ internal static class Gatt
 			{
 				Console.Error.WriteLine("scanning for the headset...");
 				var list = await GattLab.ScanAsync(TimeSpan.FromSeconds(result.GetValue(seconds)), ClassicHint(s), ct).ConfigureAwait(false);
-				var pick = GattLab.Pick(list) ?? throw new CliException(1, "No candidate found. Put the headset in pairing mode (it only advertises then), or pass --le <address>. Candidates:\n" + string.Join('\n', list.Select(Line)));
+				var pick = GattLab.Pick(list) ?? throw new CommandException(1, "No candidate found. Put the headset in pairing mode (it only advertises then), or pass --le <address>. Candidates:\n" + string.Join('\n', list.Select(Line)));
 				Console.Error.WriteLine($"target: {Line(pick)}");
 				target = pick.ToTarget();
 			}
@@ -111,7 +111,7 @@ internal static class Gatt
 
 	private static ulong? ClassicHint(CliSettings s)
 	{
-		if (s.Address is { } a && Output.TryParseAddress(a, out var wanted))
+		if (s.Address is { } a && ValueText.TryParseAddress(a, out var wanted))
 		{
 			return wanted;
 		}
@@ -121,5 +121,5 @@ internal static class Gatt
 
 	private static string Line(BleCandidate c) =>
 		string.Create(CultureInfo.InvariantCulture,
-			$"{(c.IsLikelyHeadset ? "*" : " ")} {(c.Address != 0 ? BleAddress.Format(c.Address) : "address unknown   ")} {(c.Rssi is { } r ? $"{r,4} dBm" : "   - dBm")} x{c.Seen,-3} {c.AdvertisementTypes} \"{c.Name}\"{(c.IsPaired ? " paired" : string.Empty)}{(c.IsConnected ? " connected" : string.Empty)}{(c.SwiftPairClassicAddress is { } sp ? $" swiftpair->{Output.FormatAddress(sp)}" : string.Empty)}{(c.ManufacturerData.Count > 0 ? $" mfg[{string.Join(',', c.ManufacturerData)}]" : string.Empty)}{(c.Reason.Length > 0 ? $"  <- {c.Reason}" : string.Empty)}");
+			$"{(c.IsLikelyHeadset ? "*" : " ")} {(c.Address != 0 ? BleAddress.Format(c.Address) : "address unknown   ")} {(c.Rssi is { } r ? $"{r,4} dBm" : "   - dBm")} x{c.Seen,-3} {c.AdvertisementTypes} \"{c.Name}\"{(c.IsPaired ? " paired" : string.Empty)}{(c.IsConnected ? " connected" : string.Empty)}{(c.SwiftPairClassicAddress is { } sp ? $" swiftpair->{ValueText.FormatAddress(sp)}" : string.Empty)}{(c.ManufacturerData.Count > 0 ? $" mfg[{string.Join(',', c.ManufacturerData)}]" : string.Empty)}{(c.Reason.Length > 0 ? $"  <- {c.Reason}" : string.Empty)}");
 }

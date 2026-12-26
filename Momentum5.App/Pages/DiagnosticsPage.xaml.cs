@@ -17,7 +17,7 @@ public sealed partial class DiagnosticsPage : Page
 	{
 		InitializeComponent();
 		_refresh = new Momentum5.App.Services.UiCoalescer(App.Services.Ui, Rebuild);
-		LogPath.Text = $"Frame log (JSONL): {App.Services.FrameLogDirectory}";
+		LogPath.Text = App.Services.FrameLogDirectory;
 		Loaded += (_, _) =>
 		{
 			var s = App.Services;
@@ -36,10 +36,21 @@ public sealed partial class DiagnosticsPage : Page
 		Rebuild();
 	}
 
-	/// <summary>Connection metadata, always including the transport (the only place it is shown without developer mode). Kept live.</summary>
 	private readonly Momentum5.App.Services.UiCoalescer _refresh;
 
 	private ObservableCollection<InfoRow> Info { get; } = [];
+
+	public bool Anonymize
+	{
+		get => App.Services.Current.AnonymizeDiagnostics;
+		set
+		{
+			if (value != Anonymize)
+			{
+				App.Services.UpdateSettings(s => s with { AnonymizeDiagnostics = value });
+			}
+		}
+	}
 
 	private void OnStore(object? sender, HeadsetSnapshot snapshot) => _refresh.Request();
 
@@ -54,14 +65,14 @@ public sealed partial class DiagnosticsPage : Page
 		var state = s.Supervisor.State;
 		var rows = new (string, string)[]
 		{
-			("Connection", state.Detail is { Length: > 0 } d ? $"{state.Phase} · {d}" : state.Phase.ToString()),
-			("Transport", session?.TransportId ?? "—"),
-			("Model", session?.Model ?? "—"),
-			("Firmware", session?.Firmware ?? "—"),
-			("Serial", session?.Serial is { Length: > 0 } sn ? (s.Current.AnonymizeDiagnostics ? "masked" : sn) : "—"),
-			("Trust", session?.Trust.ToString() ?? "—"),
-			("Features", session is { Features.Count: > 0 } ? string.Join(", ", session.Features) : "—"),
-			("Device address", s.Current.LastDeviceAddress is { } a ? (s.Current.AnonymizeDiagnostics ? "masked" : a.ToString("X12", System.Globalization.CultureInfo.InvariantCulture)) : "—"),
+			("Connection", state.Detail is { Length: > 0 } d ? $"{state.Phase}, {d}" : state.Phase.ToString()),
+			("Transport", session?.TransportId switch { "loopback" => "Simulator", { } id => id, null => "Unknown" }),
+			("Model", session?.Model ?? "Unknown"),
+			("Firmware", session?.Firmware ?? "Unknown"),
+			("Serial", session?.Serial is { Length: > 0 } sn ? (s.Current.AnonymizeDiagnostics ? "Hidden" : sn) : "Unknown"),
+			("Trust", session?.Trust.ToString() ?? "Unknown"),
+			("Features", session is { Features.Count: > 0 } ? string.Join(", ", session.Features) : "Unknown"),
+			("Device address", s.Current.LastDeviceAddress is { } a ? (s.Current.AnonymizeDiagnostics ? "Hidden" : a.ToString("X12", System.Globalization.CultureInfo.InvariantCulture)) : "Unknown"),
 			("Simulator", s.Simulated ? "Yes" : "No"),
 		};
 		for (var i = 0; i < rows.Length; i++)
@@ -108,11 +119,13 @@ public sealed partial class DiagnosticsPage : Page
 		{
 			var s = App.Services;
 			await ExportBundle.CreateAsync(file.Path, s.FrameLogDirectory, s.Store.Current, s.Current, s.Current.AnonymizeDiagnostics);
+			ExportStatus.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
 			ExportStatus.Text = $"Saved {file.Path}";
 		}
 		catch (Exception ex)
 		{
-			ExportStatus.Text = $"Export failed: {ex.Message}";
+			ExportStatus.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
+			ExportStatus.Text = $"Couldn't export. {ex.Message}";
 		}
 	}
 }

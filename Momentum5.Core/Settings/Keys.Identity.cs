@@ -2,7 +2,6 @@ using Momentum5.Core.Domain;
 
 namespace Momentum5.Core.Settings;
 
-/// <summary>All setting keys. UI and services talk in keys; Protocol maps them to commands.</summary>
 public static partial class Keys
 {
 	public static readonly SettingKey<string> Model = new(nameof(Model));

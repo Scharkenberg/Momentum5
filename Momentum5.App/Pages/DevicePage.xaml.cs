@@ -1,6 +1,6 @@
-using System;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Momentum5.App.Services;
 using Momentum5.App.ViewModels;
 
 namespace Momentum5.App.Pages;
@@ -18,16 +18,7 @@ public sealed partial class DevicePage : Page
 
 	private async void Rename_Click(object sender, RoutedEventArgs e)
 	{
-		var dialog = new ContentDialog
-		{
-			XamlRoot = XamlRoot,
-			Title = "Rename headset?",
-			Content = $"The headset name changes from '{Vm.CurrentName}' to '{Vm.NameInput}'. Other devices may show the new name after reconnecting.",
-			PrimaryButtonText = "Rename",
-			CloseButtonText = "Cancel",
-			DefaultButton = ContentDialogButton.Close,
-		};
-		if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+		if (await Confirm.AskAsync(this, "Rename the headset?", $"{Vm.CurrentName} becomes {Vm.NameInput}. Other devices show the new name after they reconnect.", "Rename", harmless: true))
 		{
 			await Vm.RenameAsync();
 		}

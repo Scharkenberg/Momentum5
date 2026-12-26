@@ -58,7 +58,7 @@ internal sealed class ClientRig : IAsyncDisposable
 		var supervisor = new ConnectionSupervisor(
 			[transport],
 			store,
-			new SupervisorOptions { Tap = tap, Ladder = [TimeSpan.FromMilliseconds(1)], JitterFraction = 0 });
+			new SupervisorOptions { Gate = new SafetyGate(lowLatency: () => true), Tap = tap, Ladder = [TimeSpan.FromMilliseconds(1)], JitterFraction = 0 });
 		var rig = new ClientRig(f, transport, store, tap, supervisor);
 		supervisor.SessionReady += (_, _) => Interlocked.Increment(ref rig._ready);
 		supervisor.SetTarget(new DeviceIdentity(1, "sim", null, true, true));

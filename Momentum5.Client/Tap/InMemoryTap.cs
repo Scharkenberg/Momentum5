@@ -2,7 +2,7 @@ using Momentum5.Protocol;
 
 namespace Momentum5.Client;
 
-/// <summary>One captured frame. <see cref="Text"/> is formatted lazily so recording stays cheap on the link thread.</summary>
+/// <summary>Formatted lazily, so recording stays cheap on the link thread.</summary>
 public sealed class TraceEntry(long sequence, DateTimeOffset time, FrameDirection direction, string transport, GaiaFrame frame)
 {
 	private string? _text;
@@ -18,7 +18,6 @@ public sealed class TraceEntry(long sequence, DateTimeOffset time, FrameDirectio
 
 	public GaiaFrame Frame { get; } = frame;
 
-	/// <summary>"S:0603" style key used by the command filter.</summary>
 	public string Command
 	{
 		get
@@ -36,7 +35,6 @@ public sealed class TraceEntry(long sequence, DateTimeOffset time, FrameDirectio
 	public string Line => $"{Time:HH:mm:ss.fff}  {Text}";
 }
 
-/// <summary>Ring buffer of the most recent frames for the trace page. Thread-safe; readers poll <see cref="Version"/>.</summary>
 public sealed class InMemoryTap(int capacity = InMemoryTap.DefaultCapacity) : IFrameTap
 {
 	public const int DefaultCapacity = 10_000;
@@ -46,6 +44,8 @@ public sealed class InMemoryTap(int capacity = InMemoryTap.DefaultCapacity) : IF
 	private readonly TimeProvider _time = TimeProvider.System;
 	private long _next;
 	private long _version;
+
+	public event Action? Recorded;
 
 	public long Version => Interlocked.Read(ref _version);
 
@@ -59,9 +59,10 @@ public sealed class InMemoryTap(int capacity = InMemoryTap.DefaultCapacity) : IF
 			_ring[seq % _ring.Length] = new TraceEntry(seq, _time.GetUtcNow().ToLocalTime(), direction, transportId, frame);
 			Interlocked.Increment(ref _version);
 		}
+
+		Recorded?.Invoke();
 	}
 
-	/// <summary>Oldest to newest copy of the buffer.</summary>
 	public TraceEntry[] Snapshot()
 	{
 		lock (_gate)
@@ -89,7 +90,6 @@ public sealed class InMemoryTap(int capacity = InMemoryTap.DefaultCapacity) : IF
 	}
 }
 
-/// <summary>Fans every frame out to several taps (file log plus in-memory trace).</summary>
 public sealed class CompositeFrameTap(params IFrameTap[] taps) : IFrameTap
 {
 	public void Record(FrameDirection direction, string transportId, GaiaFrame frame)

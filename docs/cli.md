@@ -12,17 +12,20 @@ selection is: `--address`, else name contains `--name`, else the only connected 
 | `watch` | live push notifications until Ctrl+C |
 | `get <key> [index]` | read one setting |
 | `set <key> [index] <value>` | write, then verify by reading back |
+| `toggle <key>` | switch an on/off setting |
+| `multipoint` | the devices paired with the headset |
 | `eq get` / `eq band <i> <dB>` / `eq set a,b,…` | equalizer (batch write rolls back on failure) |
 | `keys` | every setting: type, access (`rw`/`ro`/`wo`/`push`), safety, enum values |
-| `matrix [--out file]` | verification matrix (markdown) |
 | `probe` | G1 hardware spike |
+
+While the app is open, `status`, `get`, `set`, `toggle`, `eq` and `multipoint` run through it. The other commands need their own connection, so quit the app first.
 
 Aliases: `anc` (on/off), `anc adaptive on|off`, `anc antiwind off|max|auto`, `transparency`, `bass`, `immersive`, `headtracking`,
 `touch`, `wear`, `battery`, `name`, `sidetone`, `prompt`, `soundmode`, `autooff`. Any name from `keys` works (case-insensitive;
 indexed ones as `eqband 3` or `eqband[3]`). Negative numbers need `--`: `m5ctl eq band 3 -- -6`.
 
 ## watch / presence / batterycheck
-`watch` keeps running across headset power-cycles and prints `# Phase` state lines. `presence` prints classic connect/disconnect, BLE adverts, radio state and HFP battery (no GAIA session). `batterycheck` passes when GAIA 0603 and HFP battery differ by at most 1 %.
+`watch` keeps running across headset power-cycles and prints `# Phase` state lines. `presence` prints classic connect/disconnect, BLE adverts, radio state (no GAIA session). `batterycheck` passes when GAIA 0603 and HFP battery differ by at most 1 %.
 
 ## selftest (gate G2)
 `m5ctl selftest [--json]`: connect, identity, battery, refresh-all, then AncLevel, PhoneCallTransparency and PromptMode are each written, verified by read-back, checked for an unsolicited push, and restored. Exit 0 = all PASS (and < 30 s), 1 = any FAIL.

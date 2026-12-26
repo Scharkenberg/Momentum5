@@ -5,7 +5,7 @@ using Momentum5.Core.Settings;
 
 namespace Momentum5.App.Services;
 
-/// <summary>Official-app model: Off / Adaptive / Custom (slider). Transparency is the slider at its far end, not a separate state.</summary>
+/// <summary>Transparency is the slider at its far end, not a mode of its own.</summary>
 public enum NoiseMode
 {
 	Off = 0,
@@ -40,39 +40,25 @@ public static class NoiseControl
 
 	public static async Task SetModeAsync(AppServices services, NoiseMode mode)
 	{
-		ArgumentNullException.ThrowIfNull(services);
-		var s = services.Settings;
-		var ct = CancellationToken.None;
-		switch (mode)
-		{
-			case NoiseMode.Off:
-				await s.SetAsync(Keys.AncAdaptive, false, ct).ConfigureAwait(true);
-				await s.SetAsync(Keys.AncEnabled, false, ct).ConfigureAwait(true);
-				break;
-			case NoiseMode.Adaptive:
-				await s.SetAsync(Keys.AncAdaptive, true, ct).ConfigureAwait(true);
-				await s.SetAsync(Keys.AncEnabled, true, ct).ConfigureAwait(true);
-				break;
-			default:
-				await s.SetAsync(Keys.AncAdaptive, false, ct).ConfigureAwait(true);
-				await s.SetAsync(Keys.AncEnabled, true, ct).ConfigureAwait(true);
-				break;
-		}
+		await SetIfNewAsync(services, Keys.AncAdaptive, mode == NoiseMode.Adaptive).ConfigureAwait(true);
+		await SetIfNewAsync(services, Keys.AncEnabled, mode != NoiseMode.Off).ConfigureAwait(true);
 
 		if (mode != NoiseMode.Off)
 		{
 			s_lastActive = mode;
 		}
-
-		await s.RefreshAsync(SettingGroup.Anc, ct).ConfigureAwait(true);
 	}
 
-	public static Task ToggleAncAsync(AppServices services) =>
-		SetAncAsync(services, !(TryGetMode(services.Store.Current, out var m) && m != NoiseMode.Off));
+	private static async Task SetIfNewAsync(AppServices services, SettingKey<bool> key, bool value)
+	{
+		if (!services.Store.Current.TryGet(key, out var now) || now != value)
+		{
+			await services.Settings.SetAsync(key, value, CancellationToken.None).ConfigureAwait(true);
+		}
+	}
 
 	public static Task SetAncAsync(AppServices services, bool on)
 	{
-		ArgumentNullException.ThrowIfNull(services);
 		if (!on)
 		{
 			return SetModeAsync(services, NoiseMode.Off);
@@ -86,7 +72,6 @@ public static class NoiseControl
 	/// <summary>On: Custom with the slider at full transparency (previous state remembered). Off: back to what it was.</summary>
 	public static async Task SetTransparencyAsync(AppServices services, bool on)
 	{
-		ArgumentNullException.ThrowIfNull(services);
 		var snap = services.Store.Current;
 		var ct = CancellationToken.None;
 		if (on)
@@ -114,8 +99,6 @@ public static class NoiseControl
 				await SetModeAsync(services, s_beforeTransparency).ConfigureAwait(true);
 			}
 		}
-
-		await services.Settings.RefreshAsync(SettingGroup.Anc, ct).ConfigureAwait(true);
 	}
 
 	/// <summary>0 = off, 1 = auto, 2 = max. Auto is written as 2 but reads back as 1, so the app remembers it.</summary>
@@ -124,7 +107,6 @@ public static class NoiseControl
 
 	public static async Task SetWindAsync(AppServices services, int index)
 	{
-		ArgumentNullException.ThrowIfNull(services);
 		if (index is < 0 or > 2)
 		{
 			return;
@@ -133,6 +115,5 @@ public static class NoiseControl
 		services.UpdateSettings(s => s with { AntiWindAuto = index == 1 });
 		byte wire = index switch { 0 => 0, 1 => 2, _ => 1 };
 		await services.Settings.SetAsync(Keys.AncAntiWind, wire, CancellationToken.None).ConfigureAwait(true);
-		await services.Settings.RefreshAsync(SettingGroup.Anc, CancellationToken.None).ConfigureAwait(true);
 	}
 }

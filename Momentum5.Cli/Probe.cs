@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
+using Momentum5.Client;
 using Momentum5.Core.Transport;
 using Momentum5.Protocol;
 using Momentum5.Transport.Rfcomm;
@@ -79,7 +80,10 @@ internal static class Probe
 
 	private static async Task<byte[]> QueryAsync(ILinkConnection link, GaiaDeframer deframer, byte[] buffer, ushort command, CancellationToken ct)
 	{
-		var tx = new GaiaFrame(GaiaVendor.Sennheiser, command, default).Encode();
+		var request = new GaiaFrame(GaiaVendor.Sennheiser, command, default);
+		await using var tap = new JsonlFrameTap(Path.Combine(JsonlFrameTap.DefaultDirectory, "cli"), keepFiles: 30);
+		tap.Record(FrameDirection.Tx, link.TransportId, request);
+		var tx = request.Encode();
 		Console.WriteLine($"TX {Hex(tx)}");
 		await link.WriteAsync(tx, ct).ConfigureAwait(false);
 
@@ -92,6 +96,7 @@ internal static class Probe
 				while (deframer.TryRead(out var frame))
 				{
 					Console.WriteLine($"RX {Hex(frame.Encode())}");
+					tap.Record(FrameDirection.Rx, link.TransportId, frame);
 					var (baseCommand, kind) = frame.Classify();
 					if (baseCommand != command)
 					{

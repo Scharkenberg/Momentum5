@@ -1,5 +1,7 @@
 # GAIA VM-upgrade / DFU session protocol (X-11 reconstruction)
 
+> The installer this describes (`UpgradeSession`) was removed on 2026-12-25; it is in the git history (commit 0f02671).
+
 Reconstruction of the firmware-upgrade session the Sennheiser Smart Control Plus app
 runs against the MOMENTUM 5 over GAIA, and the reference for **X-11
 (`Momentum5.Client/Firmware/UpgradeSession.cs`)**.

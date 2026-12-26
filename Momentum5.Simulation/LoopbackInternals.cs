@@ -4,16 +4,12 @@ using Momentum5.Core.Transport;
 
 namespace Momentum5.Simulation;
 
-/// <summary>One direction of a loopback link: chunking, latency, drop and EOF knobs.</summary>
 internal sealed class Pipe(LoopbackOptions options, int seed)
 {
 	private readonly Channel<byte[]> _channel = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
 	private readonly Random _rng = new(seed);
 	private byte[] _rest = [];
 	private int _restPos;
-	private int _drop;
-
-	public void Drop(int count) => Interlocked.Add(ref _drop, count);
 
 	public void Complete() => _channel.Writer.TryComplete();
 
@@ -24,7 +20,7 @@ internal sealed class Pipe(LoopbackOptions options, int seed)
 			await Task.Delay(options.Latency, options.Time ?? TimeProvider.System, ct).ConfigureAwait(false);
 		}
 
-		if (ConsumeDrop() || data.IsEmpty)
+		if (data.IsEmpty)
 		{
 			return;
 		}
@@ -55,23 +51,6 @@ internal sealed class Pipe(LoopbackOptions options, int seed)
 		_rest.AsMemory(_restPos, n).CopyTo(buffer);
 		_restPos += n;
 		return n;
-	}
-
-	private bool ConsumeDrop()
-	{
-		while (true)
-		{
-			var d = Volatile.Read(ref _drop);
-			if (d <= 0)
-			{
-				return false;
-			}
-
-			if (Interlocked.CompareExchange(ref _drop, d - 1, d) == d)
-			{
-				return true;
-			}
-		}
 	}
 
 	private IEnumerable<byte[]> Split(ReadOnlyMemory<byte> data)

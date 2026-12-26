@@ -5,14 +5,13 @@ using Momentum5.Protocol.Bindings;
 
 namespace Momentum5.Client;
 
-/// <summary>get / set / verify over the active session. A user write bumps a per-key generation so stale refreshes never overwrite it.</summary>
+/// <summary>A write bumps a per-key generation, so a stale read never overwrites it.</summary>
 public sealed partial class SettingService(IActiveSessionProvider sessions, HeadsetStateStore store, Action<string>? log = null) : ISettingService
 {
 	private readonly ConcurrentDictionary<(string Name, int Slot), long> _generations = new();
 
 	public async ValueTask<T> GetAsync<T>(SettingKey<T> key, CancellationToken ct)
 	{
-		ArgumentNullException.ThrowIfNull(key);
 		var binding = Require(key);
 		var frame = await FetchAsync(Active(), binding, key.Index, ct).ConfigureAwait(false);
 		return binding.Format.TryDecode(frame.Payload.Span, key.Index, out var value)
@@ -20,10 +19,9 @@ public sealed partial class SettingService(IActiveSessionProvider sessions, Head
 			: throw new GaiaDecodeException(key.Name, GaiaFormatter.Hex(frame.Payload.Span));
 	}
 
-	/// <summary>Gate → SET → ack → re-GET → compare. Write-only keys report <c>Verified = true</c> with the written value.</summary>
+	/// <summary>A write-only key counts as verified.</summary>
 	public async ValueTask<SetResult<T>> SetAsync<T>(SettingKey<T> key, T value, CancellationToken ct)
 	{
-		ArgumentNullException.ThrowIfNull(key);
 		var binding = Require(key);
 		var session = Active();
 		if (!binding.TryEncodeSet(value, key.Index, out var payload, out var failure))
@@ -41,7 +39,7 @@ public sealed partial class SettingService(IActiveSessionProvider sessions, Head
 		var verified = SameOnWire(binding, key.Index, value, actual);
 		if (binding.RefreshTogether && binding.Group is SettingGroup.Anc or SettingGroup.Transparency)
 		{
-			await RefreshCoupledAsync(ct).ConfigureAwait(false);
+			RefreshCoupledSoon();
 		}
 
 		return new SetResult<T>(verified, actual);
@@ -93,6 +91,21 @@ public sealed partial class SettingService(IActiveSessionProvider sessions, Head
 
 	private async ValueTask SendSetAsync(ActiveSession session, ISettingBinding binding, int index, byte[] payload, CancellationToken ct)
 	{
+		// Without multipoint the headset holds one device, and which one it keeps is its choice: it could drop this PC.
+		if (binding.Name == Keys.Multipoint.Name && payload is [0])
+		{
+			var table = await MultipointReader.ReadAsync(session, ct).ConfigureAwait(false);
+			if (table.Current is null)
+			{
+				throw new SafetyDeniedException("The headset didn't say which device is this PC. Try again.");
+			}
+
+			if (table.Devices.Any(d => d.IsConnected && d.Address != table.Current))
+			{
+				throw new SafetyDeniedException("Disconnect the other device before turning multipoint off.");
+			}
+		}
+
 		foreach (var sibling in Siblings(binding, index))
 		{
 			Bump(sibling, index);

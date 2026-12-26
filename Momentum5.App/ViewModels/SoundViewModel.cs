@@ -11,7 +11,7 @@ using Momentum5.Core.Settings;
 
 namespace Momentum5.App.ViewModels;
 
-public sealed class EqBandViewModel(int index, Action<EqBandViewModel> changed) : ObservableObject
+public sealed partial class EqBandViewModel(int index, Action<EqBandViewModel> changed) : ObservableObject
 {
 	private double _gain;
 	private bool _isEnabled;
@@ -42,8 +42,23 @@ public sealed class EqBandViewModel(int index, Action<EqBandViewModel> changed) 
 	public bool IsEnabled
 	{
 		get => _isEnabled;
-		set => SetProperty(ref _isEnabled, value);
+		set
+		{
+			if (SetProperty(ref _isEnabled, value))
+			{
+				OnPropertyChanged(nameof(FillOpacity));
+			}
+		}
 	}
+
+	/// <summary>Travel of the slider thumb: the slider height less the thumb itself.</summary>
+	private const double Track = 122;
+
+	public double FillHeight => Math.Abs(_gain) / (Max - Min) * Track;
+
+	public double FillOffset => ((Max + Min) / 2 - _gain / 2) / (Max - Min) * Track;
+
+	public double FillOpacity => _isEnabled ? 1 : 0.35;
 
 	public double Gain
 	{
@@ -60,6 +75,8 @@ public sealed class EqBandViewModel(int index, Action<EqBandViewModel> changed) 
 			OnPropertyChanged();
 			OnPropertyChanged(nameof(GainText));
 			OnPropertyChanged(nameof(GainShort));
+			OnPropertyChanged(nameof(FillHeight));
+			OnPropertyChanged(nameof(FillOffset));
 			if (!_silent)
 			{
 				changed(this);
@@ -67,7 +84,7 @@ public sealed class EqBandViewModel(int index, Action<EqBandViewModel> changed) 
 		}
 	}
 
-	public string GainShort => string.Create(CultureInfo.InvariantCulture, $"{_gain:+0.0;-0.0;0}");
+	public string GainShort => string.Create(CultureInfo.InvariantCulture, $"{_gain:+0.#;-0.#;0}");
 
 	public string GainText => string.Create(CultureInfo.InvariantCulture, $"{_gain:+0.0;-0.0;0.0} dB");
 
@@ -85,9 +102,9 @@ public sealed class EqBandViewModel(int index, Action<EqBandViewModel> changed) 
 	}
 }
 
-public sealed class SoundViewModel : ViewModelBase
+public sealed partial class SoundViewModel : ViewModelBase
 {
-	private const int ApplyDelayMs = 400;
+	private const int ApplyDelayMs = 100;
 	private readonly AppServices _services;
 	private CancellationTokenSource? _debounce;
 	private bool _pending;
@@ -98,8 +115,8 @@ public sealed class SoundViewModel : ViewModelBase
 		: base(services?.Store ?? throw new ArgumentNullException(nameof(services)), services.Ui)
 	{
 		_services = services;
-		Mode = new SettingViewModel<SoundMode>(Keys.SoundMode, services.Settings, services.Store, services.Ui, services.ReportError);
-		Bass = new SettingViewModel<bool>(Keys.BassBoost, services.Settings, services.Store, services.Ui, services.ReportError);
+		Mode = new SettingViewModel<SoundMode>(Keys.SoundMode, services.Settings, services.Store, services.Ui, services.ReportError) { Before = m => SoundRules.BeforeModeAsync(services, m) };
+		Bass = new SettingViewModel<bool>(Keys.BassBoost, services.Settings, services.Store, services.Ui, services.ReportError) { Before = on => SoundRules.BeforeBassAsync(services, on) };
 		Mode.PropertyChanged += (_, _) => RefreshFlags();
 		OnStateChanged(services.Store.Current);
 	}
@@ -110,22 +127,24 @@ public sealed class SoundViewModel : ViewModelBase
 
 	public ObservableCollection<EqBandViewModel> Bands { get; } = [];
 
-	/// <summary>0 Off, 1 Graphic EQ, 2 Speech clarity; -1 while the headset is in a personalized mode (read-only here).</summary>
+	/// <summary>0 Off, 1 Graphic EQ, 2 Speech clarity, 3 personal profile.</summary>
 	public int ModeIndex
 	{
-		get => Mode.Value switch { SoundMode.Off => 0, SoundMode.GraphicEq => 1, SoundMode.SpeechClarity => 2, _ => -1 };
+		get => !Mode.IsAvailable ? -1 : Mode.Value switch { SoundMode.Off => 0, SoundMode.GraphicEq => 1, SoundMode.SpeechClarity => 2, SoundMode.Personalization => 3, _ => -1 };
 		set
 		{
-			if (value is >= 0 and <= 2)
+			if (value is >= 0 and <= 3)
 			{
-				Mode.Value = value switch { 0 => SoundMode.Off, 1 => SoundMode.GraphicEq, _ => SoundMode.SpeechClarity };
+				Mode.Value = value switch { 0 => SoundMode.Off, 1 => SoundMode.GraphicEq, 2 => SoundMode.SpeechClarity, _ => SoundMode.Personalization };
 			}
 		}
 	}
 
-	public bool IsPersonalized => Mode.IsAvailable && Mode.Value == SoundMode.Personalization;
+	public bool HasProfile => _services.Store.Current.TryGet(Keys.PersonalizationState, out var s) && s is not (PersonalState.None or PersonalState.Calibrating);
 
-	public bool EqEnabled => Mode.IsAvailable && Mode.IsWritable && Mode.Value == SoundMode.GraphicEq && Bands.Count > 0 && !_busy;
+	public bool EqEnabled => Mode.IsAvailable && Mode.IsWritable && Mode.Value == SoundMode.GraphicEq && Bands.Count > 0;
+
+	public string EqHint => Mode.IsAvailable && Mode.IsWritable && Mode.Value != SoundMode.GraphicEq ? "Set the mode to Equalizer to change this." : string.Empty;
 
 	public string? Warning
 	{
@@ -184,8 +203,9 @@ public sealed class SoundViewModel : ViewModelBase
 		}
 
 		OnPropertyChanged(nameof(ModeIndex));
-		OnPropertyChanged(nameof(IsPersonalized));
+		OnPropertyChanged(nameof(HasProfile));
 		OnPropertyChanged(nameof(EqEnabled));
+		OnPropertyChanged(nameof(EqHint));
 	}
 
 	private void OnBandChanged(EqBandViewModel band)
@@ -207,28 +227,38 @@ public sealed class SoundViewModel : ViewModelBase
 			return;
 		}
 
-		_pending = false;
+		if (_busy)
+		{
+			return; // still pending: the running change sends it next
+		}
+
 		_busy = true;
-		RefreshFlags();
 		try
 		{
-			var result = await _services.Settings.SetEqAsync([.. Bands.Select(b => b.Gain)], CancellationToken.None).ConfigureAwait(true);
-			for (var i = 0; i < Math.Min(result.Actual.Count, Bands.Count); i++)
+			while (_pending)
 			{
-				Bands[i].SetSilently(result.Actual[i]);
-			}
+				_pending = false;
+				var result = await _services.Settings.SetEqAsync((double[])[.. Bands.Select(b => b.Gain)], CancellationToken.None).ConfigureAwait(true);
+				if (!_pending)
+				{
+					for (var i = 0; i < Math.Min(result.Actual.Count, Bands.Count); i++)
+					{
+						Bands[i].SetSilently(result.Actual[i]);
+					}
+				}
 
-			Warning = result.Verified ? null : "The headset reports different gains than written; the values shown are what it holds.";
+				Warning = result.Verified ? null : "The headset kept different values. These are what it has now.";
+			}
 		}
 		catch (Exception ex) when (ex is not OperationCanceledException)
 		{
-			_services.ReportError($"Equalizer: {ex.Message}");
-			OnStateChanged(_services.Store.Current);
+			_pending = false;
+			_services.ReportError("Couldn't change the equalizer.", ex);
 		}
 		finally
 		{
 			_busy = false;
-			RefreshFlags();
+			Sync();
 		}
 	}
 }

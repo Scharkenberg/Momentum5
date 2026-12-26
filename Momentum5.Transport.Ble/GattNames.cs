@@ -3,7 +3,6 @@ using System.Text;
 
 namespace Momentum5.Transport.Ble;
 
-/// <summary>Readable names and value decoding for well-known GATT UUIDs.</summary>
 public static class GattNames
 {
 	public static readonly Guid GaiaService = new("00001100-d102-11e1-9b23-00025b00a5a5");
@@ -63,10 +62,8 @@ public static class GattNames
 		return Describe(uuid, Characteristics, special);
 	}
 
-	/// <summary>Decoded value for known characteristics, otherwise printable ASCII if it looks like text, otherwise empty.</summary>
 	public static string DecodeValue(Guid characteristic, byte[] value)
 	{
-		ArgumentNullException.ThrowIfNull(value);
 		if (TryShort(characteristic, out var id))
 		{
 			switch (id)
@@ -74,7 +71,7 @@ public static class GattNames
 				case 0x2A00 or 0x2A24 or 0x2A25 or 0x2A26 or 0x2A27 or 0x2A28 or 0x2A29:
 					return Encoding.UTF8.GetString(value).TrimEnd('\0');
 				case 0x2A19 when value.Length >= 1:
-					return string.Create(CultureInfo.InvariantCulture, $"{value[0]} %");
+					return string.Create(CultureInfo.InvariantCulture, $"{value[0]}%");
 				case 0x2A01 when value.Length >= 2:
 					return string.Create(CultureInfo.InvariantCulture, $"0x{BitConverter.ToUInt16(value, 0):X4}");
 				case 0x2A50 when value.Length >= 7:

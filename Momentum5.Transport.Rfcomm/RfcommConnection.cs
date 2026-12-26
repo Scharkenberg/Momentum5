@@ -5,7 +5,6 @@ using Windows.Storage.Streams;
 
 namespace Momentum5.Transport.Rfcomm;
 
-/// <summary>Connected RFCOMM byte stream. Created by <see cref="RfcommGaiaTransport"/>; I/O hardening in T-02.</summary>
 internal sealed class RfcommConnection : ILinkConnection
 {
 	private const uint MaxRead = 1024;
@@ -30,9 +29,6 @@ internal sealed class RfcommConnection : ILinkConnection
 	public string TransportId => "rfcomm-gaia";
 
 	public Task Closed => _closed.Task;
-
-	/// <summary>Why the link ended, when caused by an I/O error (null for EOF or dispose).</summary>
-	public BtError? CloseReason { get; private set; }
 
 	public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct)
 	{
@@ -65,9 +61,8 @@ internal sealed class RfcommConnection : ILinkConnection
 		{
 			throw;
 		}
-		catch (Exception ex)
+		catch (Exception)
 		{
-			CloseReason = BtErrors.FromHResult(ex.HResult);
 			_closed.TrySetResult();
 			return 0;
 		}
@@ -108,7 +103,7 @@ internal sealed class RfcommConnection : ILinkConnection
 			return ValueTask.CompletedTask;
 		}
 
-		// ref/06: cancel read -> dispose socket -> unsubscribe -> dispose device
+		// order matters: socket before device
 		_socket.Dispose();
 		_reader.Dispose();
 		_writer.Dispose();

@@ -15,9 +15,11 @@ public sealed partial class DeviceSettingsPage : Page
 
 	public DeviceSettingsViewModel Vm { get; }
 
-	public double LanguageOpacity(bool enabled) => enabled ? 1.0 : 0.4;
-
 	public Visibility Show(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
+
+	private void LowLatency_Click(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(LowLatencyPage));
+
+	private void NewFirmware_Close(InfoBar sender, object args) => App.Services.LowLatency.DismissFirmware();
 
 	private void Name_Click(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(DevicePage));
 }

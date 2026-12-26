@@ -9,12 +9,8 @@ using Momentum5.Core.Settings;
 
 namespace Momentum5.App.Tray;
 
-/// <summary>
-/// Tray icon (H.NotifyIcon.WinUI). Left click opens the quick panel or the window. The context menu is a native popup menu, so every item
-/// is wired through <c>Command</c> (the popup mode never raises <c>Click</c>), and its text/checks are refreshed from state changes rather than on opening.
-/// Layout: device header, noise toggles, window actions, connection, exit.
-/// </summary>
-public sealed class TrayService : IDisposable
+/// <summary>The menu is a native popup, which only runs Command, never Click.</summary>
+public sealed partial class TrayService : IDisposable
 {
 	private readonly AppServices _services;
 	private readonly UiCoalescer _refresh;
@@ -43,7 +39,7 @@ public sealed class TrayService : IDisposable
 				open();
 			}),
 		};
-		_connect = new MenuFlyoutItem { Text = "Connect", Command = new RelayCommand(ToggleConnection) };
+		_connect = new MenuFlyoutItem { Text = "Connect", Command = new RelayCommand(services.ToggleConnection) };
 
 		var menu = new MenuFlyout();
 		menu.Items.Add(_header);
@@ -53,7 +49,7 @@ public sealed class TrayService : IDisposable
 		menu.Items.Add(_immersive);
 		menu.Items.Add(new MenuFlyoutSeparator());
 		menu.Items.Add(new MenuFlyoutItem { Text = "Open Momentum5", Command = new RelayCommand(open) });
-		menu.Items.Add(new MenuFlyoutItem { Text = "Quick panel", Command = new RelayCommand(toggleFlyout) });
+		menu.Items.Add(new MenuFlyoutItem { Text = "Quick controls", Command = new RelayCommand(toggleFlyout) });
 		menu.Items.Add(_compactMode);
 		menu.Items.Add(new MenuFlyoutItem { Text = "Settings", Command = new RelayCommand(openSettings) });
 		menu.Items.Add(new MenuFlyoutSeparator());
@@ -82,12 +78,12 @@ public sealed class TrayService : IDisposable
 		_icon.ForceCreate(enablesEfficiencyMode: false);
 
 		services.Store.Changed += OnChanged;
-		services.Supervisor.StateChanged += OnSession;
+		services.PhaseChanged += OnPhase;
 		services.SettingsChanged += OnSettings;
+		services.WindowsBatteryChanged += OnPhase;
 		Refresh();
 	}
 
-	/// <summary>The tray icon is the same app icon as the window and the compact title bar.</summary>
 	private void ApplyIcon()
 	{
 		try
@@ -101,7 +97,7 @@ public sealed class TrayService : IDisposable
 		}
 		catch (Exception ex)
 		{
-			Shell.AppLog.StaticWrite($"tray icon: {ex.Message}");
+			AppLog.Write($"tray icon: {ex.Message}");
 		}
 
 		_icon.IconSource = new GeneratedIconSource { Text = "M5", FontSize = 36 };
@@ -110,30 +106,19 @@ public sealed class TrayService : IDisposable
 	private ToggleMenuFlyoutItem Toggle(string text, QuickAction action) =>
 		new() { Text = text, Command = new RelayCommand(() => _ = QuickActions.ToggleAsync(_services, action)) };
 
-	private void ToggleConnection()
-	{
-		if (_services.Supervisor.State.Phase is SessionPhase.Ready or SessionPhase.ReadOnly or SessionPhase.Connecting)
-		{
-			_services.Disconnect();
-		}
-		else
-		{
-			_services.Connect();
-		}
-	}
-
 	private void OnChanged(object? sender, HeadsetSnapshot snapshot) => _refresh.Request();
 
-	private void OnSession(object? sender, SessionState state) => _refresh.Request();
+	private void OnPhase(object? sender, EventArgs e) => _refresh.Request();
 
 	private void OnSettings(object? sender, EventArgs e) => Refresh();
 
 	private void Refresh()
 	{
 		var snapshot = _services.Store.Current;
-		var phase = _services.Supervisor.State.Phase;
-		var connected = phase is SessionPhase.Ready or SessionPhase.ReadOnly;
-		_connect.Text = connected || phase == SessionPhase.Connecting ? "Disconnect" : "Connect";
+		var phase = _services.Phase;
+		var connected = _services.IsConnected;
+		_connect.Text = connected ? "Disconnect" : phase == SessionPhase.Connecting ? "Cancel connecting" : "Connect";
+		_connect.IsEnabled = _services.Supervisor.Target is not null;
 		_compactMode.IsChecked = _services.Current.CompactMode;
 
 		var writable = snapshot.Session is { Trust: not TrustTier.Unknown };
@@ -149,7 +134,7 @@ public sealed class TrayService : IDisposable
 			if (snapshot.TryGet(Keys.BatteryPercent, out var p))
 			{
 				var charging = snapshot.TryGet(Keys.ChargingState, out var cs) && cs == ChargingState.Charging;
-				line = $"{name} · {p} %{(charging ? " (charging)" : string.Empty)}";
+				line = $"{name}, {p}%{(charging ? ", charging" : string.Empty)}";
 			}
 		}
 		else
@@ -162,10 +147,14 @@ public sealed class TrayService : IDisposable
 				SessionPhase.Unsupported => "Unsupported device",
 				_ => "Not connected",
 			};
+			if (_services.WindowsBattery is { } level)
+			{
+				line += $", {level}%";
+			}
 		}
 
 		_header.Text = line;
-		_icon.ToolTipText = $"Momentum5 · {line}";
+		_icon.ToolTipText = $"Momentum5\n{line}";
 	}
 
 	private void Sync(ToggleMenuFlyoutItem item, QuickAction action, bool writable)
@@ -177,8 +166,9 @@ public sealed class TrayService : IDisposable
 	public void Dispose()
 	{
 		_services.Store.Changed -= OnChanged;
-		_services.Supervisor.StateChanged -= OnSession;
+		_services.PhaseChanged -= OnPhase;
 		_services.SettingsChanged -= OnSettings;
+		_services.WindowsBatteryChanged -= OnPhase;
 		_icon.Dispose();
 	}
 }

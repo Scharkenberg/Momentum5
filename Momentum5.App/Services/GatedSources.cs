@@ -6,7 +6,7 @@ using Momentum5.Core.Transport;
 
 namespace Momentum5.App.Services;
 
-/// <summary>Wake-source decorators: forward events only while auto-connect is on (the "Auto-connect" switch).</summary>
+/// <summary>Wake-source decorators: forward events only while the app may connect by itself.</summary>
 internal sealed class GatedPresence : IDevicePresence
 {
 	private readonly IDevicePresence _inner;
@@ -47,27 +47,4 @@ internal sealed class GatedRadio : IRadioMonitor
 	public event EventHandler<bool>? Changed;
 
 	public ValueTask<bool> IsOnAsync(CancellationToken ct) => _inner.IsOnAsync(ct);
-}
-
-internal sealed class GatedAdvertisements : IAdvertisementSource
-{
-	private readonly IAdvertisementSource _inner;
-
-	public GatedAdvertisements(IAdvertisementSource inner, Func<bool> enabled)
-	{
-		_inner = inner;
-		inner.Sighted += (_, sighting) =>
-		{
-			if (enabled())
-			{
-				Sighted?.Invoke(this, sighting);
-			}
-		};
-	}
-
-	public event EventHandler<AdvertisementSighting>? Sighted;
-
-	public void StartWatching() => _inner.StartWatching();
-
-	public void StopWatching() => _inner.StopWatching();
 }

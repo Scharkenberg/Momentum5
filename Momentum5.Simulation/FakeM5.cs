@@ -7,10 +7,7 @@ using Momentum5.Protocol.Bindings;
 
 namespace Momentum5.Simulation;
 
-/// <summary>
-/// In-memory MOMENTUM 5 (M5AEBT). Answers GAIA requests generically from <see cref="GaiaCatalog"/> bindings over a
-/// state dictionary seeded with M5 defaults. Quirks and failure knobs live in FakeM5Behaviors.cs.
-/// </summary>
+/// <summary>Answers from the GaiaCatalog bindings over a table of default values.</summary>
 public sealed partial class FakeM5
 {
 	private const byte ReasonFeature = 0x00;
@@ -18,7 +15,6 @@ public sealed partial class FakeM5
 	private const byte ReasonMalformed = 0x05;
 	private const byte ReasonIndex = 0x83;
 
-	// [feature, version] pairs as the M5 reports them (synthetic: only the feature set matters to the client).
 	private static readonly byte[] SennheiserFeatures = Convert.FromHexString("00090108061B0103021002040402010A0414010B020C020D020005");
 	private static readonly byte[] QualcommFeatures = Convert.FromHexString("000D010C010602040207010005");
 
@@ -50,18 +46,13 @@ public sealed partial class FakeM5
 
 	public FakeM5Options Options => _options;
 
-	/// <summary>Serves every connection made through <paramref name="transport"/>.</summary>
 	public void Attach(LoopbackTransport transport)
 	{
-		ArgumentNullException.ThrowIfNull(transport);
 		transport.OnConnect = connection => RunAsync(connection);
 	}
 
-	/// <summary>Device loop: deframe requests, answer, push. Returns when the link closes or <paramref name="ct"/> fires.</summary>
 	public async Task RunAsync(ILinkConnection device, CancellationToken ct = default)
 	{
-		ArgumentNullException.ThrowIfNull(device);
-
 		// No awaits before the first ReadAsync: state is armed by the time ConnectAsync returns.
 		var box = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
 		lock (_gate)
@@ -114,7 +105,6 @@ public sealed partial class FakeM5
 
 	public T GetState<T>(SettingKey<T> key)
 	{
-		ArgumentNullException.ThrowIfNull(key);
 		lock (_gate)
 		{
 			return (T)_state[(key.Name, key.Index)];
@@ -123,21 +113,9 @@ public sealed partial class FakeM5
 
 	public void SetState<T>(SettingKey<T> key, T value)
 	{
-		ArgumentNullException.ThrowIfNull(key);
 		lock (_gate)
 		{
 			_state[(key.Name, key.Index)] = value!;
-		}
-	}
-
-	/// <summary>Untyped state write (used to prime the fake from decoded captures).</summary>
-	public void Prime(string name, int index, object value)
-	{
-		ArgumentNullException.ThrowIfNull(name);
-		ArgumentNullException.ThrowIfNull(value);
-		lock (_gate)
-		{
-			_state[(name, index)] = value;
 		}
 	}
 
@@ -149,10 +127,8 @@ public sealed partial class FakeM5
 		}
 	}
 
-	/// <summary>Device-initiated change: updates state and pushes it when its feature is registered. Returns true if a push was queued.</summary>
 	public bool Notify<T>(SettingKey<T> key, T value)
 	{
-		ArgumentNullException.ThrowIfNull(key);
 		lock (_gate)
 		{
 			_state[(key.Name, key.Index)] = value!;
@@ -221,6 +197,8 @@ public sealed partial class FakeM5
 		{
 			_state[(Keys.EqBand(0).Name, i)] = 0.0;
 			_state[(Keys.EqBandFreq(0).Name, i)] = freqs[i];
+			_state[(Keys.EqBandQ(0).Name, i)] = i == 0 ? 2048 : 2908;
+			_state[(Keys.EqBandFilterType(0).Name, i)] = 14;
 		}
 	}
 
@@ -237,7 +215,7 @@ public sealed partial class FakeM5
 			return; // still booting: the request is silently lost
 		}
 
-		var delay = _options.CommandLatency;
+		var delay = AnswerDelay > TimeSpan.Zero ? AnswerDelay : _options.CommandLatency;
 		if (_options.PerCommandLatency.TryGetValue(GaiaWord.AsCommand(frame.Command), out var perCommand))
 		{
 			delay = perCommand;
@@ -293,16 +271,9 @@ public sealed partial class FakeM5
 			return [Ok(frame, frame.Vendor == GaiaVendor.Qualcomm ? QualcommFeatures : SennheiserFeatures)];
 		}
 
-		// X-06: raw SET 1403 forgets the primed pairing at [i] (entry removed + 1484 status push).
-		if (frame.Vendor == GaiaVendor.Sennheiser && cmd == 0x1403)
+		if (frame.Vendor == GaiaVendor.Sennheiser && Actions(frame, cmd) is { } handled)
 		{
-			return ForgetPairing(frame, payload);
-		}
-
-		// X-08: raw SET 0040 factory-resets: ACK, paired state cleared, the device power-cycles.
-		if (frame.Vendor == GaiaVendor.Sennheiser && cmd == 0x0040)
-		{
-			return FactoryReset(frame);
+			return handled;
 		}
 
 		var candidates = GaiaCatalog.Registry.ByCommand(frame.Vendor, cmd);
@@ -374,58 +345,6 @@ public sealed partial class FakeM5
 		}
 
 		return [Error(frame, ReasonMalformed)];
-	}
-
-	/// <summary>X-06: forget pairing <paramref name="payload"/>[0]; removes the primed entry and pushes 1484.</summary>
-	private List<GaiaFrame> ForgetPairing(GaiaFrame frame, ReadOnlySpan<byte> payload)
-	{
-		if (_options.RefuseWrites)
-		{
-			return [Error(frame, ReasonOperation)];
-		}
-
-		if (payload.Length < 1)
-		{
-			return [Error(frame, ReasonMalformed)];
-		}
-
-		var index = payload[0];
-		if (!_state.ContainsKey(("PairedInfo", index)))
-		{
-			return [Error(frame, ReasonIndex)];
-		}
-
-		_state.Remove(("PairedInfo", index));
-		if (_state.TryGetValue(("PairedCount", -1), out var count) && count is byte c && c > 0)
-		{
-			_state[("PairedCount", -1)] = (byte)(c - 1);
-		}
-
-		List<GaiaFrame> frames = [Ok(frame, [])];
-		if (_registered.Contains((GaiaVendor.Sennheiser, (byte)(0x1484 >> 9))))
-		{
-			frames.Add(new GaiaFrame(GaiaVendor.Sennheiser, GaiaWord.NotificationOf(0x1484), new byte[] { (byte)index, 0 }));
-		}
-
-		return frames;
-	}
-
-	/// <summary>X-08: factory reset; every primed pairing disappears and the device power-cycles.</summary>
-	private List<GaiaFrame> FactoryReset(GaiaFrame frame)
-	{
-		if (_options.RefuseWrites)
-		{
-			return [Error(frame, ReasonOperation)];
-		}
-
-		foreach (var key in _state.Keys.Where(k => k.Name == "PairedInfo" || k.Name == "PairedStatus").ToList())
-		{
-			_state.Remove(key);
-		}
-
-		_state[("PairedCount", -1)] = (byte)0;
-		PowerCycle();
-		return [Ok(frame, [])];
 	}
 
 	private List<GaiaFrame> Pushes(IEnumerable<ISettingBinding> changed)

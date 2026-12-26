@@ -362,4 +362,11 @@ MigrationBackup/
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
 # research artifacts (APK, decompiled output, plan bundle)
-research/
+research/*
+!research/screenshots/
+research/screenshots/*
+!research/screenshots/*.ps1
+!research/screenshots/*.cmd
+
+# needed by the project file and the release workflow
+!Momentum5.App/Properties/PublishProfiles/*.pubxml

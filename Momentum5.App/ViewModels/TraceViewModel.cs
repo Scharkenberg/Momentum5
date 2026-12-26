@@ -11,27 +11,29 @@ using Momentum5.Protocol;
 
 namespace Momentum5.App.ViewModels;
 
-/// <summary>U-14: live GAIA trace over the in-memory ring tap. Appends incrementally so scrolling is never reset.</summary>
 public sealed partial class TraceViewModel : ObservableObject, IDisposable
 {
 	private readonly InMemoryTap _tap;
 	private readonly DispatcherQueueTimer _timer;
+	private readonly UiCoalescer _recorded;
 	private long _lastSequence = -1;
 	private long _lastVersion = -1;
 
 	public TraceViewModel(AppServices services)
 	{
-		ArgumentNullException.ThrowIfNull(services);
 		_tap = services.Trace;
 		ClearCommand = new RelayCommand(Clear);
 		_timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
 		_timer.Interval = TimeSpan.FromMilliseconds(400);
+		_timer.IsRepeating = false;
 		_timer.Tick += (_, _) => Pump();
+		_recorded = new UiCoalescer(services.Ui, StartTimer);
+		_tap.Recorded += _recorded.Request;
 		Rebuild();
-		_timer.Start();
 	}
 
-	public ObservableCollection<TraceEntry> Rows { get; } = [];
+	[ObservableProperty]
+	public partial ObservableCollection<TraceEntry> Rows { get; private set; } = [];
 
 	public IRelayCommand ClearCommand { get; }
 
@@ -42,7 +44,6 @@ public sealed partial class TraceViewModel : ObservableObject, IDisposable
 	[ObservableProperty]
 	public partial int DirectionIndex { get; set; }
 
-	/// <summary>Case-insensitive substring of "S:0603"-style command or of the formatted line.</summary>
 	[ObservableProperty]
 	public partial string CommandFilter { get; set; } = string.Empty;
 
@@ -71,52 +72,50 @@ public sealed partial class TraceViewModel : ObservableObject, IDisposable
 
 	private void Rebuild()
 	{
-		Rows.Clear();
-		_lastSequence = -1;
-		_lastVersion = -1;
-		Append(force: true);
+		var all = _tap.Snapshot();
+		_lastVersion = _tap.Version;
+		_lastSequence = all.Length > 0 ? all[^1].Sequence : -1;
+		Rows = [.. all.Where(Matches)];
+		Count(all.Length);
 	}
 
-	private void Pump()
+	private bool _disposed;
+
+	private void StartTimer()
 	{
-		if (!IsPaused)
+		if (!_disposed && !_timer.IsRunning)
 		{
-			Append(force: false);
+			_timer.Start();
 		}
 	}
 
-	private void Append(bool force)
+	partial void OnIsPausedChanged(bool value) => Pump();
+
+	private void Pump()
 	{
 		var version = _tap.Version;
-		if (!force && version == _lastVersion)
+		if (IsPaused || version == _lastVersion)
 		{
 			return;
 		}
 
 		_lastVersion = version;
 		var all = _tap.Snapshot();
-		if (all.Length > 0 && all[^1].Sequence < _lastSequence)
+		foreach (var e in all.Where(e => e.Sequence > _lastSequence && Matches(e)))
 		{
-			Rows.Clear();
-			_lastSequence = -1;
+			Rows.Add(e);
 		}
 
-		foreach (var e in all.Where(e => e.Sequence > _lastSequence))
-		{
-			_lastSequence = e.Sequence;
-			if (Matches(e))
-			{
-				Rows.Add(e);
-			}
-		}
-
+		_lastSequence = all.Length > 0 ? all[^1].Sequence : -1;
 		while (Rows.Count > _tap.Capacity)
 		{
 			Rows.RemoveAt(0);
 		}
 
-		CountText = $"{Rows.Count} shown of {all.Length} captured";
+		Count(all.Length);
 	}
+
+	private void Count(int captured) => CountText = $"{Rows.Count} shown of {captured} captured";
 
 	private void Clear()
 	{
@@ -130,5 +129,10 @@ public sealed partial class TraceViewModel : ObservableObject, IDisposable
 	public static string ToLineBlock(IEnumerable<TraceEntry> entries) =>
 		string.Join(Environment.NewLine, entries.Select(e => e.Line));
 
-	public void Dispose() => _timer.Stop();
+	public void Dispose()
+	{
+		_disposed = true;
+		_tap.Recorded -= _recorded.Request;
+		_timer.Stop();
+	}
 }

@@ -6,11 +6,7 @@ using Windows.Foundation;
 
 namespace Momentum5.App.Controls;
 
-/// <summary>
-/// Left-to-right panel that wraps onto new lines when the available width runs out, so button rows and
-/// label/value pairs never overflow a narrow (360 DIP) window. A child with <c>HorizontalAlignment="Stretch"</c>
-/// expands to the remaining width of its line.
-/// </summary>
+/// <summary>Wraps when the width runs out. A child with HorizontalAlignment Stretch takes the rest of its line.</summary>
 public sealed partial class WrapPanel : Panel
 {
 	public static readonly DependencyProperty HorizontalSpacingProperty =
@@ -96,7 +92,7 @@ public sealed partial class WrapPanel : Panel
 
 				seen++;
 				var w = Math.Min(child.DesiredSize.Width, finalSize.Width);
-				if (seen == count && child is FrameworkElement { HorizontalAlignment: HorizontalAlignment.Stretch })
+				if (seen == count && child is FrameworkElement { HorizontalAlignment: HorizontalAlignment.Stretch, Width: double.NaN })
 				{
 					w = Math.Max(w, finalSize.Width - x);
 				}

@@ -4,10 +4,7 @@ public delegate bool DecodeFunc<T>(ReadOnlySpan<byte> payload, int index, out T 
 
 public delegate bool EncodeFunc<T>(T value, int index, out byte[] payload, out string? error);
 
-/// <summary>
-/// Index-aware payload format. For indexed bindings the index byte itself is added/stripped by the binding
-/// (GET selector and SET prefix); a format only sees the value bytes plus the index for validation.
-/// </summary>
+/// <summary>The binding adds and strips the index byte; a format only sees the value.</summary>
 public interface IPayloadFormat<T>
 {
 	bool TryDecode(ReadOnlySpan<byte> payload, int index, out T value);

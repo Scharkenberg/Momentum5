@@ -5,7 +5,7 @@ using Momentum5.Core.Settings;
 
 namespace Momentum5.App.ViewModels;
 
-/// <summary>Base for view models bound to the headset state; <see cref="OnStateChanged"/> always runs on the UI thread.</summary>
+/// <summary>OnStateChanged runs on the UI thread.</summary>
 public abstract class ViewModelBase : ObservableObject, IDisposable
 {
 	private readonly IHeadsetState _state;
@@ -14,21 +14,21 @@ public abstract class ViewModelBase : ObservableObject, IDisposable
 
 	protected ViewModelBase(IHeadsetState state, IUiDispatcher ui)
 	{
-		ArgumentNullException.ThrowIfNull(state);
-		ArgumentNullException.ThrowIfNull(ui);
 		_state = state;
 		Ui = ui;
-		_coalescer = new UiCoalescer(ui, () =>
-		{
-			if (!_disposed)
-			{
-				OnStateChanged(_state.Current);
-			}
-		});
+		_coalescer = new UiCoalescer(ui, Sync);
 		_state.Changed += OnChanged;
 	}
 
 	protected IUiDispatcher Ui { get; }
+
+	protected void Sync()
+	{
+		if (!_disposed)
+		{
+			OnStateChanged(_state.Current);
+		}
+	}
 
 	protected abstract void OnStateChanged(HeadsetSnapshot snapshot);
 
@@ -42,6 +42,7 @@ public abstract class ViewModelBase : ObservableObject, IDisposable
 		_disposed = true;
 		_state.Changed -= OnChanged;
 		OnDisposed();
+		GC.SuppressFinalize(this);
 	}
 
 	protected virtual void OnDisposed()

@@ -8,7 +8,6 @@ using Windows.Storage.Streams;
 
 namespace Momentum5.Transport.Ble;
 
-/// <summary>Automated BLE/GATT discovery and diagnostics. Read-only apart from the optional GAIA "get API version" probe.</summary>
 public static class GattLab
 {
 	private sealed class Agg
@@ -187,7 +186,6 @@ public static class GattLab
 		return [.. list.OrderByDescending(c => c.IsLikelyHeadset).ThenByDescending(c => c.IsConnected).ThenByDescending(c => c.Rssi ?? short.MinValue)];
 	}
 
-	/// <summary>Picks the most plausible target, or null when ambiguous.</summary>
 	public static BleCandidate? Pick(IReadOnlyList<BleCandidate> candidates)
 	{
 		var likely = candidates.Where(c => c.IsLikelyHeadset).ToList();

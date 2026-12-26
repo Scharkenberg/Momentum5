@@ -5,11 +5,7 @@ using Windows.Devices.Enumeration;
 
 namespace Momentum5.Transport.Rfcomm;
 
-/// <summary>
-/// Paired classic devices via a <see cref="DeviceWatcher"/> (AEP properties). <see cref="Changed"/> fires for devices that match
-/// <see cref="TargetAddress"/> or <see cref="NameFilter"/> when they appear, disappear or flip connected state.
-/// Names are user-editable, so always set <see cref="TargetAddress"/> once the user picked a device.
-/// </summary>
+/// <summary>Names are user-editable, so set TargetAddress once a device is chosen.</summary>
 public sealed class ClassicPresence : IDevicePresence, IDisposable
 {
 	private const string PropConnected = "System.Devices.Aep.IsConnected";
@@ -26,6 +22,8 @@ public sealed class ClassicPresence : IDevicePresence, IDisposable
 	public string NameFilter { get; init; } = "MOMENTUM";
 
 	public ulong? TargetAddress { get; set; }
+
+	public bool TargetConnected => _target?.ConnectionStatus == BluetoothConnectionStatus.Connected;
 
 	public async ValueTask<IReadOnlyList<DeviceIdentity>> GetPairedAsync(CancellationToken ct)
 	{
@@ -77,7 +75,7 @@ public sealed class ClassicPresence : IDevicePresence, IDisposable
 		}
 	}
 
-	/// <summary>Also raises <see cref="Changed"/> from <c>BluetoothDevice.ConnectionStatusChanged</c> of the target (may lag or be wrong; the connect attempt is the truth).</summary>
+	/// <summary>The Windows status may lag or be wrong.</summary>
 	public async Task WatchTargetAsync(ulong address, CancellationToken ct)
 	{
 		TargetAddress = address;

@@ -9,10 +9,7 @@ using Windows.Graphics;
 
 namespace Momentum5.App.Shell;
 
-/// <summary>
-/// Remembers and restores the window rectangle. Monitors are identified by their device-interface name (it embeds the EDID-derived PnP id),
-/// restoring falls back to the same monitor model, then the monitor the old rectangle overlapped most, then the primary one.
-/// </summary>
+/// <summary>Falls back to the same monitor model, then the monitor the old rectangle overlapped most, then the primary one.</summary>
 internal static class WindowPlacements
 {
 	private const uint EddGetDeviceInterfaceName = 1;
@@ -80,7 +77,7 @@ internal static class WindowPlacements
 		}
 		catch (Exception ex)
 		{
-			AppLog.StaticWrite($"monitor id: {ex.Message}");
+			AppLog.Write($"monitor id: {ex.Message}");
 			return (null, null);
 		}
 	}
@@ -97,7 +94,7 @@ internal static class WindowPlacements
 		}
 		catch (Exception ex)
 		{
-			AppLog.StaticWrite($"monitor dpi: {ex.Message}");
+			AppLog.Write($"monitor dpi: {ex.Message}");
 		}
 
 		return 1.0;
@@ -160,7 +157,7 @@ internal static class WindowPlacements
 		return DisplayArea.Primary ?? areas[0];
 	}
 
-	public static void Restore(AppWindow window, WindowPlacement p, bool allowMaximize)
+	public static void Restore(AppWindow window, WindowPlacement p)
 	{
 		try
 		{
@@ -173,22 +170,19 @@ internal static class WindowPlacements
 			var area = Choose(areas, p);
 			var scale = ScaleOf(area);
 			var work = area.WorkArea;
-			var width = Math.Clamp((int)Math.Round(p.Width * scale), 1, work.Width);
 			var height = Math.Clamp((int)Math.Round(p.Height * scale), 1, work.Height);
-			var x = Math.Clamp(work.X + (int)Math.Round(p.X * scale), work.X, work.X + work.Width - width);
 			var y = Math.Clamp(work.Y + (int)Math.Round(p.Y * scale), work.Y, work.Y + work.Height - height);
 
-			// Move first so the window takes the target monitor's DPI, then size it in that monitor's pixels.
-			window.Move(new PointInt32(x, y));
+			// Move first so the window takes the target monitor's DPI (and its width limit), then size it in that monitor's pixels.
+			window.Move(new PointInt32(Math.Clamp(work.X + (int)Math.Round(p.X * scale), work.X, work.X + work.Width - 1), y));
+			var max = (window.Presenter as OverlappedPresenter)?.PreferredMaximumWidth ?? work.Width;
+			var width = Math.Clamp((int)Math.Round(p.Width * scale), 1, Math.Min(work.Width, max));
+			var x = Math.Clamp(work.X + (int)Math.Round(p.X * scale), work.X, work.X + work.Width - width);
 			window.MoveAndResize(new RectInt32(x, y, width, height));
-			if (p.Maximized && allowMaximize && window.Presenter is OverlappedPresenter presenter)
-			{
-				presenter.Maximize();
-			}
 		}
 		catch (Exception ex)
 		{
-			AppLog.StaticWrite($"restore window placement: {ex.Message}");
+			AppLog.Write($"restore window placement: {ex.Message}");
 		}
 	}
 }

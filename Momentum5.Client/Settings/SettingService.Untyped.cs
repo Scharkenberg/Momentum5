@@ -6,10 +6,8 @@ namespace Momentum5.Client;
 
 public sealed partial class SettingService
 {
-	/// <summary>Untyped GET for descriptor-driven callers (CLI, DevTools).</summary>
 	public async ValueTask<object> GetValueAsync(ISettingBinding binding, int index, CancellationToken ct)
 	{
-		ArgumentNullException.ThrowIfNull(binding);
 		if (binding.GetCmd is null)
 		{
 			throw new InvalidOperationException($"{binding.Name} cannot be read.");
@@ -21,11 +19,8 @@ public sealed partial class SettingService
 			: throw new GaiaDecodeException(binding.Name, GaiaFormatter.Hex(frame.Payload.Span));
 	}
 
-	/// <summary>Untyped gate → SET → re-GET → compare. Write-only keys report <c>Verified = true</c> with the written value.</summary>
 	public async ValueTask<(bool Verified, object Actual)> SetValueAsync(ISettingBinding binding, int index, object value, CancellationToken ct)
 	{
-		ArgumentNullException.ThrowIfNull(binding);
-		ArgumentNullException.ThrowIfNull(value);
 		var session = Active();
 		if (!binding.TryEncodeSet(value, index, out var payload, out var failure))
 		{
@@ -44,7 +39,7 @@ public sealed partial class SettingService
 			: Equals(value, actual);
 		if (binding.RefreshTogether && binding.Group is SettingGroup.Anc or SettingGroup.Transparency)
 		{
-			await RefreshCoupledAsync(ct).ConfigureAwait(false);
+			RefreshCoupledSoon();
 		}
 
 		return (verified, actual);

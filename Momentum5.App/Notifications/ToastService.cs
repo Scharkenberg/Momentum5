@@ -8,16 +8,14 @@ using Momentum5.Core.Settings;
 
 namespace Momentum5.App.Notifications;
 
-/// <summary>
-/// Opt-in toasts (all flags default off). Every trigger is edge-detected against the last seen state, so pushes that repeat a
-/// value never produce a second toast. Clicking a toast focuses the app.
-/// </summary>
-public sealed class ToastService : IDisposable
+/// <summary>A trigger compares with the last state, so a repeated value never shows a second toast.</summary>
+public sealed partial class ToastService : IDisposable
 {
 	public const int LowBatteryPercent = 15;
 
 	private readonly AppServices _services;
 	private readonly Action _focus;
+	private readonly UiCoalescer _evaluate;
 	private bool _registered;
 	private bool _lowBatteryShown;
 	private bool _readOnlyShown;
@@ -28,6 +26,7 @@ public sealed class ToastService : IDisposable
 	{
 		_services = services;
 		_focus = focus;
+		_evaluate = new UiCoalescer(services.Ui, () => Evaluate(services.Store.Current));
 		try
 		{
 			AppNotificationManager.Default.NotificationInvoked += OnInvoked;
@@ -36,8 +35,8 @@ public sealed class ToastService : IDisposable
 		}
 		catch (Exception ex)
 		{
-			// Unpackaged builds cannot register a toast COM server; stay quiet instead of showing an error on every start.
-			System.Diagnostics.Debug.WriteLine($"Toasts unavailable: {ex.Message}");
+			// Unpackaged builds can't register for toasts.
+			AppLog.Write($"Notifications unavailable: {ex.Message}");
 		}
 
 		services.Store.Changed += OnState;
@@ -46,17 +45,8 @@ public sealed class ToastService : IDisposable
 
 	private NotificationFlags Flags => _services.Current.Notifications;
 
-	/// <summary>Raised instead of showing when toasts are unavailable (for tests and the zone service).</summary>
-	public Action<string, string>? Sink { get; set; }
-
 	public void Show(string title, string body)
 	{
-		if (Sink is { } sink)
-		{
-			sink(title, body);
-			return;
-		}
-
 		if (!_registered)
 		{
 			return;
@@ -68,7 +58,7 @@ public sealed class ToastService : IDisposable
 
 	private void OnInvoked(AppNotificationManager sender, AppNotificationActivatedEventArgs args) => _services.Ui.Post(_focus);
 
-	private void OnState(object? sender, HeadsetSnapshot snapshot) => _services.Ui.Post(() => Evaluate(snapshot));
+	private void OnState(object? sender, HeadsetSnapshot snapshot) => _evaluate.Request();
 
 	internal void Evaluate(HeadsetSnapshot snapshot)
 	{
@@ -79,7 +69,7 @@ public sealed class ToastService : IDisposable
 				_lowBatteryShown = true;
 				if (Flags.BatteryLow)
 				{
-					Show("Headset battery low", $"{percent} % left.");
+					Show("Headset battery low", $"{percent}% left.");
 				}
 			}
 			else if (percent >= LowBatteryPercent + 5)

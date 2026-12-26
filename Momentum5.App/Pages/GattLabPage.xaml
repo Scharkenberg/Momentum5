@@ -7,7 +7,7 @@
     xmlns:vm="using:Momentum5.App.ViewModels">
 	<ScrollViewer>
 		<cp:ColumnPanel Style="{StaticResource PageColumn}">
-			<TextBlock Text="BLE GATT lab" Style="{StaticResource PageTitleStyle}" />
+			<cp:PageHeader Text="Bluetooth lab" />
 			<TextBlock Text="{x:Bind Vm.Status, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
 			<ProgressBar IsIndeterminate="True" Visibility="{x:Bind BusyVisibility(Vm.IsBusy), Mode=OneWay}" />
 
@@ -31,17 +31,17 @@
 					</DataTemplate>
 				</ListView.ItemTemplate>
 			</ListView>
-			<TextBox Header="Or enter a BLE address (overrides the selection)" PlaceholderText="66:C6:71:65:36:F0" Text="{x:Bind Vm.ManualAddress, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Stretch" />
+			<TextBox Header="Or type an address" PlaceholderText="AA:BB:CC:DD:EE:FF" Text="{x:Bind Vm.ManualAddress, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Stretch" />
 			<TextBlock Style="{StaticResource CaptionStyle}" Text="{x:Bind Vm.ManualAddressHint, Mode=OneWay}" TextWrapping="Wrap" />
 			<TextBlock Text="{x:Bind Vm.ConnectedTitle, Mode=OneWay}" FontWeight="SemiBold" />
 
-			<TextBlock Text="Automated diagnostics" Style="{StaticResource CardTitleStyle}" />
+			<TextBlock Text="Tests" Style="{StaticResource CardTitleStyle}" />
 			<cp:WrapPanel HorizontalSpacing="8" VerticalSpacing="8">
 				<NumberBox Header="Connect cycles" Minimum="0" Maximum="20" Value="{x:Bind Vm.Cycles, Mode=TwoWay}" SpinButtonPlacementMode="Compact" Width="136" />
-				<NumberBox Header="Listen (s)" Minimum="0" Maximum="60" Value="{x:Bind Vm.ListenSeconds, Mode=TwoWay}" SpinButtonPlacementMode="Compact" Width="136" />
-				<CheckBox Content="GAIA probe (read-only)" IsChecked="{x:Bind Vm.GaiaProbe, Mode=TwoWay}" VerticalAlignment="Bottom" />
-				<Button Content="Run diagnostics" Command="{x:Bind Vm.DiagnoseCommand}" Style="{StaticResource PrimaryButtonStyle}" VerticalAlignment="Bottom" />
-				<Button Click="Save_Click" VerticalAlignment="Bottom" ToolTipService.ToolTip="Save report…" AutomationProperties.Name="Save report" Style="{StaticResource IconButtonStyle}"><FontIcon Glyph="&#xE74E;" /></Button>
+				<NumberBox Header="Listen seconds" Minimum="0" Maximum="60" Value="{x:Bind Vm.ListenSeconds, Mode=TwoWay}" SpinButtonPlacementMode="Compact" Width="136" />
+				<CheckBox Content="Read headset data" IsChecked="{x:Bind Vm.GaiaProbe, Mode=TwoWay}" VerticalAlignment="Bottom" />
+				<Button Content="Run" Command="{x:Bind Vm.DiagnoseCommand}" Style="{StaticResource PrimaryButtonStyle}" VerticalAlignment="Bottom" />
+				<Button Click="Save_Click" VerticalAlignment="Bottom" ToolTipService.ToolTip="Save report" AutomationProperties.Name="Save report" Style="{StaticResource IconButtonStyle}"><FontIcon Glyph="&#xE74E;" /></Button>
 				<Button Command="{x:Bind Vm.CopyReportCommand}" VerticalAlignment="Bottom" ToolTipService.ToolTip="Copy report" AutomationProperties.Name="Copy report" Style="{StaticResource IconButtonStyle}"><FontIcon Glyph="&#xE8C8;" /></Button>
 			</cp:WrapPanel>
 			<ItemsControl ItemsSource="{x:Bind Vm.Steps}">
@@ -63,7 +63,7 @@
 				<ItemsControl.ItemTemplate>
 					<DataTemplate x:DataType="vm:CharItem">
 						<StackPanel Padding="0,4">
-							<TextBlock Style="{StaticResource CaptionStyle}" Text="{x:Bind ServiceName}" FontSize="11" />
+							<TextBlock Style="{StaticResource CaptionStyle}" Text="{x:Bind ServiceName}" />
 							<TextBlock Text="{x:Bind Title}" TextWrapping="Wrap" />
 							<cp:WrapPanel>
 								<Button Content="Read" Command="{x:Bind ReadCommand}" Visibility="{x:Bind CanRead}" />
@@ -75,7 +75,7 @@
 				</ItemsControl.ItemTemplate>
 			</ItemsControl>
 
-			<TextBlock Text="Notifications (newest first)" Style="{StaticResource CardTitleStyle}" />
+			<TextBlock Text="Notifications" Style="{StaticResource CardTitleStyle}" />
 			<ListView ItemsSource="{x:Bind Vm.Notifications}" MaxHeight="220" SelectionMode="None" FontFamily="Consolas" />
 		</cp:ColumnPanel>
 	</ScrollViewer>

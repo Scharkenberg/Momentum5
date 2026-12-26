@@ -5,11 +5,7 @@ using Windows.Devices.Bluetooth.Advertisement;
 
 namespace Momentum5.Transport.Ble;
 
-/// <summary>
-/// Advisory "headset is nearby" signal from active BLE scanning. Matches <see cref="TargetAddress"/> or a local name starting with
-/// <c>LE-MOMENTUM 5</c> / containing <c>MOMENTUM</c>; at most one <see cref="Sighted"/> per address per <see cref="Throttle"/>.
-/// Every Start creates a fresh watcher and every Stop releases it.
-/// </summary>
+/// <summary>The M5 only advertises in pairing mode. Reports each address at most once per Throttle.</summary>
 public sealed class AdvertisementPresence(TimeProvider? time = null) : IAdvertisementSource, IDisposable
 {
 	public static readonly TimeSpan Throttle = TimeSpan.FromSeconds(5);
@@ -24,7 +20,6 @@ public sealed class AdvertisementPresence(TimeProvider? time = null) : IAdvertis
 
 	public ulong? TargetAddress { get; set; }
 
-	/// <summary>Last advertisement time per address (unthrottled).</summary>
 	public IReadOnlyDictionary<ulong, DateTimeOffset> LastSeen => _lastSeen;
 
 	public void StartWatching()
@@ -36,7 +31,7 @@ public sealed class AdvertisementPresence(TimeProvider? time = null) : IAdvertis
 				return;
 			}
 
-			var watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
+			var watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Passive };
 			watcher.Received += OnReceived;
 			watcher.Start();
 			_watcher = watcher;
@@ -99,7 +94,6 @@ public sealed class AdvertisementPresence(TimeProvider? time = null) : IAdvertis
 	/// <summary>Microsoft Swift Pair beacon (company 0x0006): <c>03 01 rssi</c> + classic address (little-endian) + class of device.</summary>
 	public static bool TrySwiftPair(Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisement advertisement, out ulong classicAddress)
 	{
-		ArgumentNullException.ThrowIfNull(advertisement);
 		classicAddress = 0;
 		foreach (var section in advertisement.ManufacturerData)
 		{

@@ -18,20 +18,11 @@ public readonly record struct GaiaFrame(GaiaVendor Vendor, ushort Command, ReadO
 		return buffer;
 	}
 
-	public void WriteTo(IBufferWriter<byte> writer)
-	{
-		ArgumentNullException.ThrowIfNull(writer);
-		Write(writer.GetSpan(EncodedLength));
-		writer.Advance(EncodedLength);
-	}
-
 	private void Write(Span<byte> destination)
 	{
 		if (Payload.Length > MaxPayloadLength)
 		{
-#pragma warning disable CA2208 // property name is the meaningful argument
-			throw new ArgumentOutOfRangeException(nameof(Payload), Payload.Length, "GAIA payload exceeds 65535 bytes.");
-#pragma warning restore CA2208
+			throw new InvalidOperationException("A GAIA payload is at most 65535 bytes.");
 		}
 
 		destination[0] = 0xFF;

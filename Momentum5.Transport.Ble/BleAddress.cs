@@ -3,7 +3,6 @@ using System.Text.RegularExpressions;
 
 namespace Momentum5.Transport.Ble;
 
-/// <summary>Bluetooth address helpers. Never returns a fake 0 address: callers get false/0 only when nothing parseable exists.</summary>
 public static partial class BleAddress
 {
 	public static string Format(ulong address)
@@ -12,7 +11,6 @@ public static partial class BleAddress
 		return $"{hex[..2]}:{hex[2..4]}:{hex[4..6]}:{hex[6..8]}:{hex[8..10]}:{hex[10..12]}";
 	}
 
-	/// <summary>Accepts <c>AA:BB:CC:DD:EE:FF</c>, <c>AA-BB-...</c>, <c>AABBCCDDEEFF</c> and <c>0xAABBCCDDEEFF</c>; rejects 0 and more than 12 digits.</summary>
 	public static bool TryParse(string? text, out ulong address)
 	{
 		address = 0;

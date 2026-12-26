@@ -5,10 +5,7 @@ using Momentum5.Protocol;
 
 namespace Momentum5.Client;
 
-/// <summary>
-/// Frames over an <see cref="ILinkConnection"/>: one read loop, ordered <see cref="Frames"/>, single-writer
-/// <see cref="SendAsync"/>. Datagram links carry VENDOR|COMMAND|PAYLOAD (no FF/VER/LEN header). Owns the connection.
-/// </summary>
+/// <summary>Datagram links carry VENDOR|COMMAND|PAYLOAD without the FF/VER/LEN header.</summary>
 public sealed class GaiaLink : IAsyncDisposable
 {
 	private readonly ILinkConnection _connection;
@@ -25,7 +22,6 @@ public sealed class GaiaLink : IAsyncDisposable
 
 	public GaiaLink(ILinkConnection connection, LinkFraming framing, IFrameTap? tap = null)
 	{
-		ArgumentNullException.ThrowIfNull(connection);
 		_connection = connection;
 		_framing = framing;
 		_tap = tap ?? NullFrameTap.Instance;
@@ -35,14 +31,9 @@ public sealed class GaiaLink : IAsyncDisposable
 
 	public string TransportId => _connection.TransportId;
 
-	/// <summary>Received frames in arrival order; completes when the link ends.</summary>
 	public ChannelReader<GaiaFrame> Frames => _frames.Reader;
 
-	/// <summary>Completes when the link is lost, the peer closes, or the link is disposed.</summary>
 	public Task Closed => _closed.Task;
-
-	/// <summary>Why the read loop ended abnormally (null for a clean EOF or dispose).</summary>
-	public Exception? CloseReason { get; private set; }
 
 	public async ValueTask SendAsync(GaiaFrame frame, CancellationToken ct)
 	{
@@ -137,11 +128,9 @@ public sealed class GaiaLink : IAsyncDisposable
 		catch (OperationCanceledException)
 		{
 		}
-#pragma warning disable CA1031 // any transport failure just ends the link; the reason is kept
 		catch (Exception ex)
-#pragma warning restore CA1031
 		{
-			CloseReason = ex;
+			AppLog.Write($"link closed: {ex.Message}");
 		}
 		finally
 		{

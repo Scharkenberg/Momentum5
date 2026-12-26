@@ -106,3 +106,6 @@ Adopted (unbuilt, untested by decision): Core/Client safety stack (CommandPipeli
 App: Advanced hub (DevMode-gated nav item) with GAIA console, parametric EQ, touch buttons (MMI), factory reset, firmware update; wired through `Shell/ShellAdapters.cs` (`App.Service<T>()` locator, Shell `IUiDispatcher`, `StartupController` shim) instead of their Hosting/DI shell.
 Rejected: DI app shell and their U-03..U-21 pages (superseded by screenshot-driven UI), GATT explorer, Pairings by-index UI (M5 pairs by MAC, see ERRATA), their zones/hotkeys/diagnostics.
 Open: M5 forget/connect/factory-reset commands, sound-zone editor, audio-mode priority keys, rename SET verification, phone-calls slider range, hardware checklist.
+
+## Cleanup (2026-12-25)
+Removed: firmware installer (X-09 to X-13), factory reset (X-08), consent tokens (X-01, X-02), the service locator, `m5ctl matrix`. None of it could run. The four Advanced pages are one page now (`AdvancedPage`). `SafetyGate` answers with a reason or null. App errors go to `logs\app.log`, which the diagnostics export includes.

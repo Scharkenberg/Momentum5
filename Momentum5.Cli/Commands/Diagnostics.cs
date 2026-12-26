@@ -2,17 +2,15 @@ using System.Collections.Concurrent;
 using System.CommandLine;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Globalization;
+using Momentum5.Client;
 using Momentum5.Core.Settings;
 using Momentum5.Protocol;
 using Momentum5.Transport.Ble;
 using Momentum5.Transport.Rfcomm;
-using Momentum5.Transport.Rfcomm.Hfp;
 using Windows.Devices.Bluetooth.Advertisement;
-using Windows.Devices.Enumeration.Pnp;
 
 namespace Momentum5.Cli;
 
-/// <summary>Hardware checks for the presence transports (T-05/T-06/T-07), independent of any GAIA session.</summary>
 internal static class Diagnostics
 {
 	public static Command Presence(GlobalOptions g)
@@ -22,9 +20,9 @@ internal static class Diagnostics
 		{
 			var s = g.Read(result);
 			var target = await DeviceFinder.FindAsync(s.Address, s.Name, ct).ConfigureAwait(false)
-				?? throw new CliException(1, "No matching paired device. Use --address (see 'm5ctl list').");
+				?? throw new CommandException(1, "No matching paired device. Use --address (see 'm5ctl list').");
 			var address = target.Address;
-			Log($"watching {target.Name} {Output.FormatAddress(address)}");
+			Log($"watching {target.Name} {ValueText.FormatAddress(address)}");
 
 			using var radio = new BluetoothRadioMonitor();
 			radio.Changed += (_, on) => Log($"radio: {(on ? "on" : "off")}");
@@ -44,16 +42,15 @@ internal static class Diagnostics
 			await classic.WatchTargetAsync(address, ct).ConfigureAwait(false);
 
 			using var adverts = new AdvertisementPresence { TargetAddress = address };
-			adverts.Sighted += (_, a) => Log($"ble: {Output.FormatAddress(a.Address)} \"{a.Name}\" rssi {a.Rssi}");
+			adverts.Sighted += (_, a) => Log($"ble: {ValueText.FormatAddress(a.Address)} \"{a.Name}\" rssi {a.Rssi}");
 			adverts.StartWatching();
 
-			var hfp = new HfpBatteryReader();
 			int? last = -1;
 			try
 			{
 				while (true)
 				{
-					var now = await hfp.TryReadPercentAsync(address, ct).ConfigureAwait(false);
+					var now = WindowsBattery.Read(address);
 					if (now != last)
 					{
 						Log(now is { } n ? $"hfp battery: {n} %" : "hfp battery: unavailable");
@@ -80,7 +77,7 @@ internal static class Diagnostics
 			await using var session = await CliSession.OpenAsync(s, ct).ConfigureAwait(false);
 			var binding = GaiaCatalog.Bindings.First(b => b.Name == nameof(Keys.BatteryPercent));
 			var gaia = Convert.ToInt32(await session.Service.GetValueAsync(binding, -1, ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
-			var hfp = await new HfpBatteryReader().TryReadPercentAsync(session.Supervisor.Target!.Address, ct).ConfigureAwait(false);
+			var hfp = WindowsBattery.Read(session.Supervisor.Target!.Address);
 			Console.WriteLine($"GAIA 0603: {gaia} %");
 			if (hfp is not { } h)
 			{
@@ -112,7 +109,7 @@ internal static class Diagnostics
 				var adv = a.Advertisement;
 				var mfg = string.Join(',', adv.ManufacturerData.Select(m => $"{m.CompanyId:X4}:{Convert.ToHexString(m.Data.ToArray())}"));
 				var uuids = string.Join(',', adv.ServiceUuids);
-				var line = $"{Output.FormatAddress(a.BluetoothAddress)} {a.AdvertisementType} \"{adv.LocalName}\" mfg[{mfg}] svc[{uuids}]";
+				var line = $"{ValueText.FormatAddress(a.BluetoothAddress)} {a.AdvertisementType} \"{adv.LocalName}\" mfg[{mfg}] svc[{uuids}]";
 				total[a.BluetoothAddress] = 0;
 				if (seen.TryGetValue(a.BluetoothAddress, out var old) && old == line)
 				{
@@ -146,37 +143,6 @@ internal static class Diagnostics
 			}
 
 			return 0;
-		}));
-		return command;
-	}
-
-	public static Command HfpDump(GlobalOptions g)
-	{
-		var command = new Command("hfpdump", "List PnP devnodes that contain the headset address or carry the battery property.");
-		command.SetAction((result, ct) => Runner.RunAsync(async () =>
-		{
-			var s = g.Read(result);
-			var target = await DeviceFinder.FindAsync(s.Address, s.Name, ct).ConfigureAwait(false)
-				?? throw new CliException(1, "No matching paired device. Use --address (see 'm5ctl list').");
-			var mac = target.Address.ToString("X12", System.Globalization.CultureInfo.InvariantCulture);
-			var nodes = await PnpObject.FindAllAsync(PnpObjectType.Device, [HfpBatteryReader.BatteryProperty]).AsTask(ct).ConfigureAwait(false);
-			var any = false;
-			foreach (var node in nodes)
-			{
-				node.Properties.TryGetValue(HfpBatteryReader.BatteryProperty, out var value);
-				if (node.Id.Contains(mac, StringComparison.OrdinalIgnoreCase) || value is not null)
-				{
-					any = true;
-					Console.WriteLine($"{(node.Id.Contains(mac, StringComparison.OrdinalIgnoreCase) ? "*" : " ")} {node.Id} battery={value ?? "(none)"}");
-				}
-			}
-
-			if (!any)
-			{
-				Console.Error.WriteLine("No devnode found.");
-			}
-
-			return any ? 0 : 1;
 		}));
 		return command;
 	}

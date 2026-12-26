@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 
 namespace Momentum5.Protocol;
 
-/// <summary>Incremental GAIA deframer with resync on garbage. Not thread-safe by design.</summary>
 public sealed class GaiaDeframer
 {
 	private byte[] _buffer = new byte[1024];

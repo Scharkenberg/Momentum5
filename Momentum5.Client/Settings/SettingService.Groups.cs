@@ -6,14 +6,16 @@ namespace Momentum5.Client;
 
 public sealed partial class SettingService
 {
-	/// <summary>Serial GETs for every non-indexed key of the group; a failing key is logged (and removed on a protocol error), the rest continue.</summary>
+	/// <summary>Never read by a refresh: the official app never asks an M5 for them. Explicit GETs still work (see <see cref="LowLatencyMode"/>).</summary>
+	private static readonly string[] OnDemandOnly = [Keys.TransparencyLevel.Name, Keys.LowLatency.Name];
+
 	public async ValueTask RefreshAsync(SettingGroup group, CancellationToken ct)
 	{
 		var session = Active();
 		var done = new HashSet<(GaiaVendor, ushort, string)>();
 		foreach (var binding in GaiaCatalog.ByGroup(group))
 		{
-			if (binding.GetCmd is not { } get || binding.Indexed)
+			if (binding.GetCmd is not { } get || binding.Indexed || OnDemandOnly.Contains(binding.Name))
 			{
 				continue;
 			}
@@ -29,11 +31,9 @@ public sealed partial class SettingService
 		if (group == SettingGroup.Eq)
 		{
 			await RefreshBandFrequenciesAsync(session, ct).ConfigureAwait(false);
-			await RefreshPeqBandParamsAsync(session, ct).ConfigureAwait(false);
 		}
 	}
 
-	/// <summary>Initial refresh: every group.</summary>
 	public async ValueTask RefreshAllAsync(CancellationToken ct)
 	{
 		foreach (var group in Enum.GetValues<SettingGroup>())
@@ -42,13 +42,9 @@ public sealed partial class SettingService
 		}
 	}
 
-	/// <summary>
-	/// Writes bands 0..n-1 serially (busy grace is honoured by the pipeline), then reads the table back via 1003.
-	/// On a failure at band k, bands 0..k-1 are restored to their previous gains.
-	/// </summary>
+	/// <summary>Writes the bands that change and reads the table back. On a failure the written bands get their old gains again.</summary>
 	public async ValueTask<SetResult<IReadOnlyList<double>>> SetEqAsync(IReadOnlyList<double> gains, CancellationToken ct)
 	{
-		ArgumentNullException.ThrowIfNull(gains);
 		var session = Active();
 		var table = Require(Keys.EqAllGains);
 		var priorFrame = await FetchAsync(session, table, -1, ct).ConfigureAwait(false);
@@ -68,6 +64,11 @@ public sealed partial class SettingService
 		{
 			for (; written < gains.Count; written++)
 			{
+				if (Same(gains[written], before[written]))
+				{
+					continue;
+				}
+
 				await WriteBandAsync(session, bandBinding, written, gains[written], ct).ConfigureAwait(false);
 			}
 		}
@@ -75,6 +76,11 @@ public sealed partial class SettingService
 		{
 			for (var i = 0; i < written; i++)
 			{
+				if (Same(gains[i], before[i]))
+				{
+					continue;
+				}
+
 				try
 				{
 					await WriteBandAsync(session, bandBinding, i, before[i], CancellationToken.None).ConfigureAwait(false);
@@ -98,7 +104,7 @@ public sealed partial class SettingService
 		var verified = actual.Count == gains.Count;
 		for (var i = 0; verified && i < gains.Count; i++)
 		{
-			verified = Math.Abs(actual[i] - gains[i]) < 0.05;
+			verified = Same(actual[i], gains[i]);
 		}
 
 		return new SetResult<IReadOnlyList<double>>(verified, actual);
@@ -115,13 +121,38 @@ public sealed partial class SettingService
 		store.Apply(binding.Name, band, gain);
 	}
 
-	private async Task RefreshCoupledAsync(CancellationToken ct)
+	private static bool Same(double a, double b) => Math.Abs(a - b) < 0.05;
+
+	/// <summary>
+	/// The noise settings influence each other, so all of them are read again after a write. The writer doesn't wait for it,
+	/// and writes in quick succession share one read.
+	/// </summary>
+	private void RefreshCoupledSoon()
 	{
-		foreach (var group in new[] { SettingGroup.Anc, SettingGroup.Transparency })
+		var mine = Interlocked.Increment(ref _coupledWrites);
+		_ = Task.Run(async () =>
 		{
-			await RefreshAsync(group, ct).ConfigureAwait(false);
-		}
+			await Task.Delay(200).ConfigureAwait(false);
+			try
+			{
+				foreach (var group in new[] { SettingGroup.Anc, SettingGroup.Transparency })
+				{
+					if (Interlocked.Read(ref _coupledWrites) != mine)
+					{
+						return; // a newer write reads them
+					}
+
+					await RefreshAsync(group, CancellationToken.None).ConfigureAwait(false);
+				}
+			}
+			catch (Exception ex)
+			{
+				log?.Invoke($"Noise settings not read again: {ex.Message}");
+			}
+		});
 	}
+
+	private long _coupledWrites;
 
 	private async Task RefreshBandFrequenciesAsync(ActiveSession session, CancellationToken ct)
 	{
@@ -138,41 +169,6 @@ public sealed partial class SettingService
 			{
 				await TryFetchAsync(session, freq, band, ct).ConfigureAwait(false);
 			}
-		}
-	}
-
-	/// <summary>
-	/// X-04 read-dump: per-band Q (100D) and filter type (100F), fetched only while missing — the keys are
-	/// read-only, so a landed value never needs re-reading. Rejections are logged and removed by
-	/// <see cref="TryFetchAsync"/>; the parametric-EQ page latches the unsupported case (error 00/01) from
-	/// its own per-band reads because this path never rethrows.
-	/// </summary>
-	private async Task RefreshPeqBandParamsAsync(ActiveSession session, CancellationToken ct)
-	{
-		var config = store.Current.Get(Keys.EqConfig);
-		if (config is null)
-		{
-			return;
-		}
-
-		foreach (var key in BandParamKeys(config.Bands))
-		{
-			var binding = GaiaCatalog.Registry.ByName(key.Name);
-			if (binding is null || store.Current.TryGet(key, out _))
-			{
-				continue;
-			}
-
-			await TryFetchAsync(session, binding, key.Index, ct).ConfigureAwait(false);
-		}
-	}
-
-	private static IEnumerable<SettingKey<int>> BandParamKeys(int bands)
-	{
-		for (var band = 0; band < bands; band++)
-		{
-			yield return Keys.EqBandQ(band);
-			yield return Keys.EqBandFilterType(band);
 		}
 	}
 

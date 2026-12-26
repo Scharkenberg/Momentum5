@@ -1,6 +1,8 @@
 using System;
+using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Momentum5.App.Services;
 using Momentum5.App.ViewModels;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -19,21 +21,47 @@ public sealed partial class SoundPresetsPage : Page
 
 	public PresetsViewModel Vm { get; }
 
-	private void Back_Click(object sender, RoutedEventArgs e)
+	private async void Rename_Click(object sender, RoutedEventArgs e)
 	{
-		if (Frame.CanGoBack)
+		if (Vm.Selected is not { } item)
 		{
-			Frame.GoBack();
+			return;
 		}
-		else
+
+		var box = new TextBox { Text = item.Name, MaxLength = 60, SelectionStart = item.Name.Length };
+		Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, "New name");
+		var dialog = new ContentDialog
 		{
-			Frame.Navigate(typeof(SoundPage));
+			XamlRoot = XamlRoot,
+			RequestedTheme = ActualTheme,
+			Title = "Rename preset",
+			Content = box,
+			PrimaryButtonText = "Rename",
+			CloseButtonText = "Cancel",
+			DefaultButton = ContentDialogButton.Primary,
+		};
+		if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+		{
+			Vm.Rename(box.Text);
+		}
+	}
+
+	private async void Delete_Click(object sender, RoutedEventArgs e)
+	{
+		// A built-in preset is only hidden, so there is nothing to confirm.
+		if (Vm.Selected is { } item && (item.BuiltIn || await Confirm.AskAsync(this, $"Delete {item.Name}?", "You can't undo this.", "Delete")))
+		{
+			Vm.Delete();
 		}
 	}
 
 	private static nint WindowHandle() => WindowNative.GetWindowHandle(App.MainShell);
 
-	private async void ExportFile_Click(object sender, RoutedEventArgs e)
+	private async void ExportFile_Click(object sender, RoutedEventArgs e) => await ExportAsync(all: false);
+
+	private async void ExportAll_Click(object sender, RoutedEventArgs e) => await ExportAsync(all: true);
+
+	private async Task ExportAsync(bool all)
 	{
 		var picker = new FileSavePicker { SuggestedFileName = "momentum5-presets" };
 		picker.FileTypeChoices.Add("JSON", [".json"]);
@@ -41,7 +69,7 @@ public sealed partial class SoundPresetsPage : Page
 		var file = await picker.PickSaveFileAsync();
 		if (file is not null)
 		{
-			await FileIO.WriteTextAsync(file, Vm.ExportJson());
+			await FileIO.WriteTextAsync(file, Vm.ExportJson(all));
 		}
 	}
 

@@ -6,10 +6,12 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.System;
 using Windows.Graphics;
+using Momentum5.Client;
 using Momentum5.App.Pages;
-using Momentum5.App.ViewModels;
 
 namespace Momentum5.App.Shell;
 
@@ -18,38 +20,43 @@ public sealed partial class ShellWindow : Window
 	private static readonly Dictionary<string, Type> PageTypes = new()
 	{
 		["Dashboard"] = typeof(DashboardPage),
-		["Noise"] = typeof(NoiseControlPage),
 		["Sound"] = typeof(SoundPage),
-		["Spatial"] = typeof(SpatialPage),
 		["DeviceSettings"] = typeof(DeviceSettingsPage),
 		["Device"] = typeof(DevicePage),
-		["Multipoint"] = typeof(MultipointPage),
 		["Connections"] = typeof(ConnectionPage),
 		["Diagnostics"] = typeof(DiagnosticsPage),
-		["Advanced"] = typeof(Pages.Advanced.AdvancedPage),
+		["Advanced"] = typeof(AdvancedPage),
 		["Settings"] = typeof(SettingsPage),
 	};
-
-	private readonly ConnectionStatusViewModel _status;
 
 	public ShellWindow()
 	{
 		InitializeComponent();
 		var services = App.Services;
-		Title = services.Simulated ? "Momentum5 (simulator)" : "Momentum5";
+		Title = services.Simulated ? "Momentum5 (sim)" : "Momentum5";
 		TitleText.Text = Title;
 		ExtendsContentIntoTitleBar = true;
 		AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
 		TrySetIcon();
 		InstallMinSize();
-		Activated += (_, args) => CompactGlyph.Opacity = args.WindowActivationState == WindowActivationState.Deactivated ? 0.5 : 1.0;
+		InstallMaxSize();
+		Activated += (_, args) =>
+		{
+			var away = args.WindowActivationState == WindowActivationState.Deactivated;
+			CompactGlyph.Opacity = away ? 0.5 : 1.0;
+			if (away)
+			{
+				App.Hotkeys?.Resume(); // a shortcut box that still has the focus must not keep the shortcuts off
+			}
+		};
 		SetTitleBar(DragArea);
 		Root.Loaded += (_, _) =>
 		{
 			UpdateTitleInset();
 			ApplyCaptionColors();
-			UpdateLogo();
-			Root.XamlRoot.Changed += (_, _) => UpdateLogo();
+			ApplyMaxWidth(Scale); // the frame is only certain once the window is up
+			// The first tab stop would otherwise show a keyboard focus box at launch.
+			DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => CompactButton.Focus(FocusState.Pointer));
 			if (_compactApplied && !_compactPlaced)
 			{
 				// Started in compact mode: fit to the content once it has been laid out (the only time the height may grow).
@@ -59,22 +66,33 @@ public sealed partial class ShellWindow : Window
 		Root.SizeChanged += (_, _) =>
 		{
 			UpdateTitleInset();
-			UpdateAutoCompact();
+			CheckView();
+		};
+		var back = new KeyboardAccelerator { Modifiers = VirtualKeyModifiers.Menu, Key = VirtualKey.Left };
+		back.Invoked += (_, args) =>
+		{
+			args.Handled = true;
+			GoBack();
+		};
+		Root.KeyboardAccelerators.Add(back);
+		Root.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
+		Root.PointerPressed += (_, args) =>
+		{
+			if (args.GetCurrentPoint(Root).Properties.IsXButton1Pressed)
+			{
+				args.Handled = true;
+				GoBack();
+			}
 		};
 		Root.ActualThemeChanged += (_, _) => ApplyCaptionColors();
-
-		_status = new ConnectionStatusViewModel(services);
-		_status.PropertyChanged += (_, _) => ApplyStatus();
-		ApplyStatus();
 
 		services.ErrorRaised += message =>
 		{
 			ErrorBar.Message = message;
-			ErrorBar.IsOpen = true;
+			ErrorBar.IsOpen = Nav.Visibility == Visibility.Visible; // compact mode shows its own
 		};
 		services.SettingsChanged += (_, _) =>
 		{
-			ApplyDevMode();
 			ApplyTheme();
 			ApplyCompact();
 		};
@@ -83,15 +101,14 @@ public sealed partial class ShellWindow : Window
 		_restoring = true;
 		if (saved.Window is { } full)
 		{
-			WindowPlacements.Restore(AppWindow, full, allowMaximize: !saved.CompactMode);
+			WindowPlacements.Restore(AppWindow, full);
 		}
 
-		ApplyDevMode();
 		ApplyTheme();
 		ApplyCompact();
 		if (saved.CompactMode && saved.CompactWindow is { } small)
 		{
-			WindowPlacements.Restore(AppWindow, small, allowMaximize: false);
+			WindowPlacements.Restore(AppWindow, small);
 			_compactPlaced = true;
 		}
 
@@ -110,24 +127,22 @@ public sealed partial class ShellWindow : Window
 			{
 				args.Cancel = true;
 				AppWindow.Hide();
+				Services.MemoryTrim.WhenHidden(AppWindow);
 			}
 		};
 
 		Closed += (_, _) =>
 		{
-			_status.Dispose();
 			_compact?.Shutdown();
 		};
 		ContentFrame.Navigated += (_, e) => SyncNav(e.SourcePageType);
 		ContentFrame.Navigate(typeof(DashboardPage));
 	}
 
-	private bool _syncing;
 	private bool _restoring;
 	private bool _compactPlaced;
 	private Microsoft.UI.Dispatching.DispatcherQueueTimer? _placementTimer;
 
-	/// <summary>Moves/resizes settle for half a second before the placement is written (one write per gesture).</summary>
 	private void SchedulePlacementSave()
 	{
 		if (_placementTimer is null)
@@ -166,12 +181,11 @@ public sealed partial class ShellWindow : Window
 		App.Services.UpdateSettings(s => compact ? s with { CompactWindow = next } : s with { Window = next }, notify: false);
 	}
 
-	/// <summary>Opens a page by its nav tag (tray menu).</summary>
 	public void NavigateTo(string tag)
 	{
 		if (PageTypes.TryGetValue(tag, out var type))
 		{
-			ContentFrame.Navigate(type, null, new Microsoft.UI.Xaml.Media.Animation.SuppressNavigationTransitionInfo());
+			Show(type);
 		}
 	}
 
@@ -187,18 +201,16 @@ public sealed partial class ShellWindow : Window
 		}
 		catch (Exception ex)
 		{
-			AppLog.StaticWrite($"window icon: {ex.Message}");
+			AppLog.Write($"window icon: {ex.Message}");
 		}
 	}
 	private Controls.CompactView? _compact;
 	private bool _compactApplied;
-	private bool _autoCompact;
-	private SizeInt32 _normalSize;
+	private bool _viewCheckQueued;
 
 	[DllImport("user32.dll")]
 	private static extern uint GetDpiForWindow(nint hWnd);
 
-	/// <summary>Real monitor scale from the window DPI (XamlRoot is not available yet during construction).</summary>
 	private double Scale
 	{
 		get
@@ -208,30 +220,20 @@ public sealed partial class ShellWindow : Window
 		}
 	}
 
-	/// <summary>Title-bar logo: the full icon from 32 physical px, the simplified 24 px variant below that.</summary>
-	private void UpdateLogo()
-	{
-		try
-		{
-			var file = 24 * Scale >= 32 ? "AppIcon.png" : "AppIcon24.png";
-			var path = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", file);
-			if (System.IO.File.Exists(path))
-			{
-				LogoImage.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(path)) { DecodePixelWidth = (int)Math.Round(24 * Scale) };
-			}
-		}
-		catch (Exception ex)
-		{
-			AppLog.StaticWrite($"title logo: {ex.Message}");
-		}
-	}
-
 	private void UpdateTitleInset() =>
 		InsetColumn.Width = new GridLength(Math.Max(0, AppWindow.TitleBar.RightInset / Scale));
 
-	/// <summary>Caption buttons follow the app theme (not the system theme) and sit on the Mica surface.</summary>
 	private void ApplyCaptionColors()
 	{
+		if (Services.UiFn.HighContrast)
+		{
+			var plain = AppWindow.TitleBar;
+			plain.BackgroundColor = plain.InactiveBackgroundColor = plain.ButtonBackgroundColor = plain.ButtonInactiveBackgroundColor = null;
+			plain.ButtonForegroundColor = plain.ButtonInactiveForegroundColor = null;
+			plain.ButtonHoverBackgroundColor = plain.ButtonHoverForegroundColor = plain.ButtonPressedBackgroundColor = plain.ButtonPressedForegroundColor = null;
+			return;
+		}
+
 		var dark = Root.ActualTheme == ElementTheme.Dark;
 		var fg = dark ? Colors.White : Colors.Black;
 		var hover = dark ? Windows.UI.Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF) : Windows.UI.Color.FromArgb(0x1A, 0, 0, 0);
@@ -250,31 +252,46 @@ public sealed partial class ShellWindow : Window
 		bar.ButtonPressedForegroundColor = fg;
 	}
 
-	/// <summary>When the full window is made very narrow it switches to the compact panel by itself (and back once it is wide enough).</summary>
-	private void UpdateAutoCompact()
+	// The view follows the width, however it came about: below the first the full window becomes the compact one, from the second on it is the full one again.
+	private const double CompactBelowDip = 440;
+	private const double FullFromDip = 500;
+
+	/// <summary>Runs after the resize is through, so a passing size (another monitor's scale, our own resize) doesn't switch anything.</summary>
+	private void CheckView()
 	{
-		if (_compactApplied)
+		if (_viewCheckQueued)
 		{
 			return;
 		}
 
-		var widthDip = Root.ActualWidth;
-		var want = _autoCompact ? widthDip < 500 : widthDip is > 0 and < 440;
-		if (want == _autoCompact)
+		_viewCheckQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
 		{
-			return;
-		}
+			_viewCheckQueued = false;
+			var width = AppWindow.ClientSize.Width / Scale;
+			var compact = width < (_compactApplied ? FullFromDip : CompactBelowDip);
+			if (width <= 0 || compact == _compactApplied || AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized })
+			{
+				return;
+			}
 
-		_autoCompact = want;
-		_compact ??= CreateCompact();
-		Nav.Visibility = want ? Visibility.Collapsed : Visibility.Visible;
-		CompactHost.Visibility = want ? Visibility.Visible : Visibility.Collapsed;
+			var page = _compactApplied ? _compact!.CurrentPage : ContentFrame.CurrentSourcePageType;
+			ShowView(compact);
+			if (compact)
+			{
+				_compact!.Open(page);
+			}
+			else if (page != ContentFrame.CurrentSourcePageType)
+			{
+				Show(page);
+			}
+
+			App.Services.UpdateSettings(s => s with { CompactMode = compact });
+		});
 	}
 
 	private void CompactButton_Click(object sender, RoutedEventArgs e) =>
 		App.Services.UpdateSettings(s => s with { CompactMode = !s.CompactMode });
 
-	/// <summary>Switches the window between the full navigation shell and the extremely compact single-panel view.</summary>
 	private void ApplyCompact()
 	{
 		var compact = App.Services.Current.CompactMode;
@@ -283,47 +300,58 @@ public sealed partial class ShellWindow : Window
 			return;
 		}
 
-		_compactApplied = compact;
-		_autoCompact = false;
+		if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized } presenter)
+		{
+			presenter.Restore();
+		}
+
+		CapturePlacement(); // the size to come back to
+		ShowView(compact);
 		if (compact)
 		{
-			if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized } maximized)
-			{
-				maximized.Restore();
-			}
-
-			_normalSize = AppWindow.Size;
-			if (_normalSize.Width < 640 * Scale)
-			{
-				// The window was narrow (auto-compact); return to a sensible full size later.
-				_normalSize = new SizeInt32((int)(1100 * Scale), (int)(800 * Scale));
-			}
-			_compact ??= CreateCompact();
-			Nav.Visibility = Visibility.Collapsed;
-			CompactHost.Visibility = Visibility.Visible;
-			CompactGlyph.Glyph = "\uE740"; // FullScreen = back to the full app
-			ToolTipService.SetToolTip(CompactButton, "Full window");
-			AutomationPropertiesHelper.SetName(CompactButton, "Full window");
 			FitCompact();
 		}
 		else
 		{
-			CompactHost.Visibility = Visibility.Collapsed;
-			Nav.Visibility = Visibility.Visible;
-			CompactGlyph.Glyph = "\uE73F"; // BackToWindow glyph used as "compact"
-			ToolTipService.SetToolTip(CompactButton, "Compact mode");
-			AutomationPropertiesHelper.SetName(CompactButton, "Compact mode");
-			if (_normalSize.Width > 0)
-			{
-				AppWindow.Resize(_normalSize);
-			}
+			FitFull();
 		}
 	}
 
-	/// <summary>
-	/// Entering compact mode: width becomes the compact width, height may only shrink (never grow) to the Home content.
-	/// Nothing else resizes the window afterwards, so navigating (Home included) can never make it taller.
-	/// </summary>
+	private void ShowView(bool compact)
+	{
+		_compactApplied = compact;
+		if (compact)
+		{
+			_compact ??= CreateCompact();
+			ErrorBar.IsOpen = false;
+		}
+
+		Nav.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+		CompactHost.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+		CompactGlyph.Glyph = compact ? "\uE740" : "\uE73F"; // FullScreen, BackToWindow
+		var name = compact ? "Leave compact mode" : "Compact mode";
+		ToolTipService.SetToolTip(CompactButton, name);
+		AutomationPropertiesHelper.SetName(CompactButton, name);
+	}
+
+	/// <summary>Back to the last full size, or the widest one when that was hardly wider than the compact window. Stays on the screen.</summary>
+	private void FitFull()
+	{
+		var scale = Scale;
+		var last = App.Services.Current.Window is { } w && w.Width >= Nav.ExpandedModeThresholdWidth ? w : null;
+		var most = (AppWindow.Presenter as OverlappedPresenter)?.PreferredMaximumWidth ?? (int)(_maxWidthDip * scale);
+		var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+		var width = Math.Min(Math.Min(last is null ? most : (int)Math.Round(last.Width * scale), most), work.Width);
+		var height = Math.Min((int)Math.Round((last?.Height ?? 800) * scale), work.Height);
+		var at = AppWindow.Position;
+		AppWindow.MoveAndResize(new RectInt32(
+			Math.Clamp(at.X, work.X, work.X + work.Width - width),
+			Math.Clamp(at.Y, work.Y, work.Y + work.Height - height),
+			width,
+			height));
+	}
+
+	/// <summary>The width becomes the compact one; the height only shrinks, to the Home content.</summary>
 	private void FitCompact(bool allowGrow = false)
 	{
 		if (!_compactApplied || _compact is null)
@@ -354,7 +382,9 @@ public sealed partial class ShellWindow : Window
 			heightPx = Math.Max(currentHeight, (int)Math.Round(480 * scale));
 		}
 
-		AppWindow.ResizeClient(new SizeInt32((int)Math.Round(Controls.CompactView.PreferredWidth * scale), heightPx));
+		// Not ResizeClient: it adds a title bar that ClientSize already includes, so the window grew.
+		var (size, client) = (AppWindow.Size, AppWindow.ClientSize);
+		AppWindow.Resize(new SizeInt32((int)Math.Round(Controls.CompactView.PreferredWidth * scale) + size.Width - client.Width, heightPx + size.Height - client.Height));
 	}
 
 	private Controls.CompactView CreateCompact()
@@ -365,7 +395,6 @@ public sealed partial class ShellWindow : Window
 		return view;
 	}
 
-	// ---- minimum window size (360 DIP wide client area) ----
 	private const double MinClientHeightDip = 300;
 	private delegate nint SubclassProc(nint hWnd, uint msg, nint wParam, nint lParam, nuint id, nuint data);
 	private SubclassProc? _subclass;
@@ -393,11 +422,46 @@ public sealed partial class ShellWindow : Window
 		public Point32 MaxTrack;
 	}
 
+	private const double ScrollGutterDip = 8; // makes the window 800 wide
+	private double _maxWidthDip;
+	private int _maximizedX;
+
+	private void InstallMaxSize()
+	{
+		var margin = (Thickness)Application.Current.Resources["PageMargin"];
+		var beside = Nav.OpenPaneLength + margin.Left + margin.Right;
+		Nav.ExpandedModeThresholdWidth = beside + (double)Application.Current.Resources["PageColumnNarrowWidth"];
+		_maxWidthDip = beside + (double)Application.Current.Resources["PageColumnWidth"] + ScrollGutterDip;
+		ApplyMaxWidth(Scale);
+	}
+
+	/// <summary>The presenter takes physical pixels for the whole window, so this is redone when the scale changes.</summary>
+	private void ApplyMaxWidth(double scale)
+	{
+		if (AppWindow.Presenter is OverlappedPresenter presenter)
+		{
+			var frame = Math.Max(0, AppWindow.Size.Width - AppWindow.ClientSize.Width);
+			presenter.PreferredMaximumWidth = (int)Math.Ceiling(_maxWidthDip * scale) + frame;
+		}
+	}
+
 	private void InstallMinSize()
 	{
 		_subclass = (hWnd, msg, wParam, lParam, id, data) =>
 		{
+			// WM_DPICHANGED: raise the limit before the window takes its new size, or a move to a denser monitor is cut off.
+			var dpiScale = msg == 0x02E0 ? (wParam & 0xFFFF) / 96.0 : 0;
+			if (dpiScale > 0)
+			{
+				ApplyMaxWidth(dpiScale);
+			}
+
 			var result = DefSubclassProc(hWnd, msg, wParam, lParam);
+			if (dpiScale > 0)
+			{
+				ApplyMaxWidth(dpiScale);
+			}
+
 			if (msg == 0x0024) // WM_GETMINMAXINFO
 			{
 				var info = Marshal.PtrToStructure<MinMaxInfo>(lParam);
@@ -406,6 +470,16 @@ public sealed partial class ShellWindow : Window
 				var scale = Scale;
 				info.MinTrack.X = (int)Math.Ceiling(Controls.CompactView.PreferredWidth * scale) + frameW;
 				info.MinTrack.Y = (int)Math.Ceiling(MinClientHeightDip * scale) + frameH;
+				if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored })
+				{
+					// Maximized is full height at the same place; the width limit would otherwise leave it at the left edge.
+					var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest);
+					var left = Math.Max(area.WorkArea.X, Math.Min(AppWindow.Position.X, area.WorkArea.X + area.WorkArea.Width - info.MaxTrack.X));
+					_maximizedX = left - area.OuterBounds.X;
+				}
+
+				info.MaxPosition.X = _maximizedX;
+				info.MaxSize.X = Math.Min(info.MaxSize.X, info.MaxTrack.X);
 				Marshal.StructureToPtr(info, lParam, false);
 			}
 
@@ -416,17 +490,16 @@ public sealed partial class ShellWindow : Window
 
 	private void SyncNav(Type page)
 	{
+		var back = PageMap.HasParent(page);
+		Nav.IsBackButtonVisible = back ? NavigationViewBackButtonVisible.Visible : NavigationViewBackButtonVisible.Collapsed;
+		Nav.IsBackEnabled = back;
+		page = PageMap.Root(page);
+
 		foreach (var item in Nav.MenuItems.OfType<NavigationViewItem>().Concat(Nav.FooterMenuItems.OfType<NavigationViewItem>()))
 		{
 			if (item.Tag is string tag && PageTypes.TryGetValue(tag, out var type) && type == page)
 			{
-				if (!ReferenceEquals(Nav.SelectedItem, item))
-				{
-					_syncing = true;
-					Nav.SelectedItem = item;
-					_syncing = false;
-				}
-
+				Nav.SelectedItem = item;
 				return;
 			}
 		}
@@ -445,75 +518,37 @@ public sealed partial class ShellWindow : Window
 		}
 	}
 
-	private void ApplyDevMode() =>
-		AdvancedItem.Visibility = App.Services.Current.DevModeUnlocked ? Visibility.Visible : Visibility.Collapsed;
-
-	private void ApplyStatus()
+	private void Show(Type type)
 	{
-		StatusText.Text = _status.ChipText;
-		UpdateChip();
-		ToolTipService.SetToolTip(StatusChip, _status.Detail is { Length: > 0 } d ? $"{_status.Text}\n{d}" : _status.Text);
-		AutomationPropertiesHelper.SetName(StatusChip, _status.Text);
-		var key = _status.Kind switch
+		ErrorBar.IsOpen = false;
+		ContentFrame.Navigate(type, null, new Microsoft.UI.Xaml.Media.Animation.SuppressNavigationTransitionInfo());
+	}
+
+	private void Nav_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+	{
+		if (args.InvokedItemContainer?.Tag is string tag && PageTypes.TryGetValue(tag, out var type) && type != ContentFrame.CurrentSourcePageType)
 		{
-			StatusKind.Good => "SystemFillColorSuccessBrush",
-			StatusKind.Warning => "SystemFillColorCautionBrush",
-			StatusKind.Error => "SystemFillColorCriticalBrush",
-			_ => "SystemFillColorNeutralBrush",
-		};
-		StatusDot.Fill = (Brush)Application.Current.Resources[key];
-		TitleDot.Fill = StatusDot.Fill;
-		ToolTipService.SetToolTip(TitleDot, _status.Text);
+			Show(type);
+		}
 	}
 
-	/// <summary>Wide pane: dot + device name. Icon-rail pane: just a dot. Details live in the tooltip and on tap.</summary>
-	private void UpdateChip()
+	private void GoBack()
 	{
-		var wide = Nav.IsPaneOpen;
-		StatusText.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
-		StatusDot.Width = StatusDot.Height = wide ? 10 : 12;
-		StatusChip.HorizontalAlignment = wide ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
-		// Icon rail: exactly as wide as the rail, so the dot sits on the same centre line as the icons.
-		StatusChip.Width = wide ? double.NaN : Nav.CompactPaneLength;
-		StatusChip.Margin = wide ? new Thickness(12, 8, 12, 8) : new Thickness(0, 10, 0, 10);
-		StatusChip.Padding = wide ? new Thickness(10, 6, 10, 6) : new Thickness(0, 6, 0, 6);
-		StatusChip.Background = wide ? (Brush)Application.Current.Resources["PillBrush"] : new SolidColorBrush(Colors.Transparent);
-		ChipRow.HorizontalAlignment = wide ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+		if (Nav.Visibility == Visibility.Visible ? PageMap.GoBack(ContentFrame) : _compact?.GoBack() == true)
+		{
+			ErrorBar.IsOpen = false;
+		}
 	}
 
-	private void Nav_PaneChanged(NavigationView sender, object args) => UpdateChip();
+	private void Nav_BackRequested(NavigationView sender, NavigationViewBackRequestedEventArgs args)
+	{
+		GoBack();
+	}
 
 	private void Nav_DisplayModeChanged(NavigationView sender, NavigationViewDisplayModeChangedEventArgs args)
 	{
-		UpdateChip();
 		// Minimal mode floats the hamburger button over the top-left of the content: reserve its row so page titles are never covered.
 		ContentFrame.Margin = new Thickness(0, args.DisplayMode == NavigationViewDisplayMode.Minimal ? 44 : 0, 0, 0);
-	}
-
-	private void StatusChip_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
-	{
-		var text = _status.Detail is { Length: > 0 } d ? $"{_status.Text}\n{d}" : _status.Text;
-		new Flyout
-		{
-			Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 280, IsTextSelectionEnabled = true },
-		}.ShowAt(StatusChip);
-	}
-
-	private void Nav_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
-	{
-		if (_syncing || args.SelectedItem is not NavigationViewItem { Tag: string tag } item)
-		{
-			return;
-		}
-
-		if (PageTypes.TryGetValue(tag, out var type))
-		{
-			ContentFrame.Navigate(type, null, new Microsoft.UI.Xaml.Media.Animation.SuppressNavigationTransitionInfo());
-		}
-		else
-		{
-			ContentFrame.Navigate(typeof(StubPage), item.Content?.ToString() ?? tag);
-		}
 	}
 }
 

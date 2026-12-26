@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Momentum5.App.Pages.PersonalSoundPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:cp="using:Momentum5.App.Controls"
+    xmlns:vm="using:Momentum5.App.ViewModels"
+    xmlns:svc="using:Momentum5.App.Services">
+
+	<ScrollViewer>
+		<cp:ColumnPanel Style="{StaticResource PageColumn}">
+			<cp:PageHeader Text="Personal profile" />
+
+			<cp:Group Style="{StaticResource FirstGroup}">
+				<cp:SwitchRow Title="Use personal profile" Description="Turns off immersive audio." IsOn="{x:Bind Vm.IsActive, Mode=TwoWay}" IsEnabled="{x:Bind Vm.CanSwitch, Mode=OneWay}" Warning="{x:Bind Vm.Mode.Warning, Mode=OneWay}" />
+				<TextBlock Style="{StaticResource CaptionStyle}" Text="{x:Bind Vm.EmptyText, Mode=OneWay}" Visibility="{x:Bind svc:UiFn.Vis(Vm.EmptyText), Mode=OneWay}" TextWrapping="Wrap" />
+				<cp:InfoList ItemsSource="{x:Bind Vm.Values}" />
+			</cp:Group>
+
+			<cp:Group Header="Copies on this PC">
+				<cp:Group.Action>
+					<Button Content="Save a copy" Command="{x:Bind Vm.SaveCommand}" />
+				</cp:Group.Action>
+				<ItemsControl ItemsSource="{x:Bind Vm.Saved}">
+					<ItemsControl.ItemTemplate>
+						<DataTemplate x:DataType="vm:SavedProfileRow">
+							<Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4" Padding="0,4">
+								<TextBlock Text="{x:Bind Title}" VerticalAlignment="Center" TextWrapping="Wrap" />
+								<Button Grid.Column="1" Content="Restore" Click="Restore_Click" Tag="{x:Bind}" />
+								<Button Grid.Column="2" Click="Delete_Click" Tag="{x:Bind}" ToolTipService.ToolTip="Delete" AutomationProperties.Name="{x:Bind DeleteName}" Style="{StaticResource IconButtonStyle}"><FontIcon Glyph="&#xE74D;" /></Button>
+							</Grid>
+						</DataTemplate>
+					</ItemsControl.ItemTemplate>
+				</ItemsControl>
+				<TextBlock Text="{x:Bind Vm.Message, Mode=OneWay}" Visibility="{x:Bind svc:UiFn.Vis(Vm.Message), Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+			</cp:Group>
+		</cp:ColumnPanel>
+	</ScrollViewer>
+</Page>

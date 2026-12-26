@@ -10,24 +10,19 @@ public enum AppTheme
 	Dark,
 }
 
-public enum AppLogLevel
-{
-	Error,
-	Warning,
-	Information,
-	Debug,
-}
-
 public sealed record NotificationFlags(bool Connected = false, bool Disconnected = false, bool BatteryLow = false, bool FirmwareChanged = false, bool Charging = false);
 
-/// <summary>Opt-in location zone (U-21). <see cref="Mode"/> is "Anc", "Transparency", "Off" or null; <see cref="Preset"/> a preset name or null.</summary>
-public sealed record LocationZone(string Name, double Latitude, double Longitude, double RadiusMeters, string? Preset = null, string? Mode = null);
+/// <summary>Modes are "Adaptive", "Custom", "Transparency", "Off", "Anc" (old), or null for no change. The Leave values apply when the place is left.</summary>
+public sealed record LocationZone(
+	string Name, double Latitude, double Longitude, double RadiusMeters, string? Preset = null, string? Mode = null,
+	string? LeavePreset = null, string? LeaveMode = null, bool Notify = true);
 
-/// <summary>
-/// Saved window geometry. <see cref="X"/>, <see cref="Y"/>, <see cref="Width"/>, <see cref="Height"/> are DIPs relative to the work-area origin of the saved monitor
-/// (so a different DPI still lands in the same place); the Abs* values are the physical-pixel rectangle used to find the nearest monitor when the saved one is gone.
-/// <see cref="MonitorId"/> is the display's device-interface name (carries the EDID-derived PnP id), <see cref="MonitorPnp"/> only that PnP id part.
-/// </summary>
+/// <summary>A copy of the headset's personal profile.</summary>
+public sealed record PersonalProfile(DateTimeOffset Saved, FloatSet Thresholds, FloatSet Ratios, PersonalGains Gains);
+
+public sealed record LastSeenAt(DateTimeOffset Time, double? Latitude, double? Longitude);
+
+/// <summary>X to Height are DIPs from the work area of the saved monitor; the Abs values are pixels, for when that monitor is gone.</summary>
 public sealed record WindowPlacement(
 	double X,
 	double Y,
@@ -43,7 +38,7 @@ public sealed record WindowPlacement(
 
 public sealed record AppSettings
 {
-	public const int CurrentSchemaVersion = 1;
+	public const int CurrentSchemaVersion = 2;
 
 	public int SchemaVersion { get; init; } = CurrentSchemaVersion;
 
@@ -51,11 +46,10 @@ public sealed record AppSettings
 
 	public bool AutoConnect { get; init; } = true;
 
-	public bool EnableGattGaia { get; init; }
+	/// <summary>Headsets whose Windows audio was switched off by Disconnect. It outlives the app, so it is switched on again at exit, or at the next start.</summary>
+	public IReadOnlyList<ulong> SoundOff { get; init; } = [];
 
 	public AppTheme Theme { get; init; } = AppTheme.System;
-
-	public AppLogLevel LogLevel { get; init; } = AppLogLevel.Information;
 
 	public bool DevModeUnlocked { get; init; }
 
@@ -63,27 +57,39 @@ public sealed record AppSettings
 
 	public bool CloseToTray { get; init; }
 
-	/// <summary>The main window shows the extremely compact single-panel view instead of the full navigation shell.</summary>
 	public bool CompactMode { get; init; }
 
-	/// <summary>Left-clicking the tray icon opens the compact flyout (closes when focus moves elsewhere) instead of the main window.</summary>
 	public bool TrayFlyout { get; init; } = true;
 
 	/// <summary>The M5 reads anti-wind Auto back as Max, so which of the two was chosen is remembered here.</summary>
 	public bool AntiWindAuto { get; init; }
 
-	/// <summary>Last placement of the full window (kept while the compact view is active).</summary>
 	public WindowPlacement? Window { get; init; }
 
-	/// <summary>Last placement of the compact window.</summary>
 	public WindowPlacement? CompactWindow { get; init; }
 
 	public NotificationFlags Notifications { get; init; } = new();
 
-	/// <summary>Location zones are off by default and inert without the Windows location permission.</summary>
+	/// <summary>Modes are "Adaptive", "Custom", "Transparency", "Off", "Anc" (old), or null for no change.</summary>
 	public bool ZonesEnabled { get; init; }
 
 	public IReadOnlyList<LocationZone> Zones { get; init; } = [];
+
+	public IReadOnlyList<string> HiddenPresets { get; init; } = [];
+
+	public IReadOnlyList<string> PresetOrder { get; init; } = [];
+
+	public IReadOnlyList<PersonalProfile> PersonalProfiles { get; init; } = [];
+
+	public LastSeenAt? LastSeen { get; init; }
+
+	/// <summary>Firmware 6.21.5 is suspected of draining the battery in this mode.</summary>
+	public bool LowLatencyAllowed { get; init; }
+
+	/// <summary>Set while low latency is on, so an interrupted run can still be undone.</summary>
+	public LowLatencyRestore? LowLatencyRestore { get; init; }
+
+	public string? LowLatencyFirmwareSeen { get; init; }
 
 	/// <summary>Action id → gesture, e.g. "toggleAnc" → "Ctrl+Alt+N".</summary>
 	public IReadOnlyDictionary<string, string> Hotkeys { get; init; } = new Dictionary<string, string>();

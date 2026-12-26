@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Momentum5.App.Pages.SoundCheckPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:cp="using:Momentum5.App.Controls"
+    xmlns:svc="using:Momentum5.App.Services">
+
+	<ScrollViewer>
+		<cp:ColumnPanel Style="{StaticResource PageColumn}">
+			<cp:PageHeader Text="Sound check" />
+
+			<StackPanel Spacing="8" Visibility="{x:Bind Vm.IsIntro, Mode=OneWay}">
+				<TextBlock Text="Play a song you know well. Then answer five questions about how it sounds best." TextWrapping="Wrap" />
+				<Button Content="Start" Command="{x:Bind Vm.StartCommand}" Style="{StaticResource PrimaryButtonStyle}" />
+			</StackPanel>
+
+			<StackPanel Spacing="8" Visibility="{x:Bind Vm.IsAsking, Mode=OneWay}">
+				<TextBlock Text="{x:Bind Vm.StepText, Mode=OneWay}" Style="{StaticResource CaptionStyle}" />
+				<TextBlock Text="Which sounds best?" />
+				<cp:SegmentedControl Options="A,B,Same" SelectedIndex="{x:Bind Vm.ChoiceIndex, Mode=TwoWay}" AutomationProperties.Name="Which sounds best" />
+				<cp:WrapPanel>
+					<Button Content="Back" Command="{x:Bind Vm.BackCommand}" />
+					<Button Content="{x:Bind Vm.NextText, Mode=OneWay}" Command="{x:Bind Vm.NextCommand}" Style="{StaticResource PrimaryButtonStyle}" />
+				</cp:WrapPanel>
+			</StackPanel>
+
+			<StackPanel Spacing="8" Visibility="{x:Bind Vm.IsResult, Mode=OneWay}">
+				<TextBlock Text="This is your sound. Save it as a preset, or leave to go back to the old one." TextWrapping="Wrap" />
+				<TextBox Header="Name" Text="{x:Bind Vm.Name, Mode=TwoWay}" MaxLength="60" />
+				<cp:WrapPanel>
+					<Button Content="Back" Command="{x:Bind Vm.BackCommand}" />
+					<Button Content="Save" Command="{x:Bind Vm.SaveCommand}" Style="{StaticResource PrimaryButtonStyle}" />
+				</cp:WrapPanel>
+			</StackPanel>
+
+			<TextBlock Text="{x:Bind Vm.Message, Mode=OneWay}" Visibility="{x:Bind svc:UiFn.Vis(Vm.Message), Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+		</cp:ColumnPanel>
+	</ScrollViewer>
+</Page>

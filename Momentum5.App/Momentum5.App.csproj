@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <NoWarn>$(NoWarn);CS8305;CA1001;CA1859</NoWarn>
+    <NoWarn>$(NoWarn);CA1001;CA1822;CA1859</NoWarn>
     <OutputType>WinExe</OutputType>
     <TargetFramework>$(WinTfm)</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
@@ -23,6 +23,11 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
 
+  <!-- Screenshot build (research/screenshots/shoot.ps1 only). Never set this for a build that ships. -->
+  <PropertyGroup Condition="'$(M5Shots)' == 'true'">
+    <DefineConstants>$(DefineConstants);M5_SHOTS</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
   </ItemGroup>
@@ -36,9 +41,7 @@
     <Content Include="Assets\Square44x44Logo.targetsize-*.png" />
     <Content Include="Assets\Wide310x150Logo.scale-*.png" />
     <Content Include="Assets\AppIcon.ico" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="Assets\AppIcon.png" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="Assets\AppIcon24.png" CopyToOutputDirectory="PreserveNewest" />
-  </ItemGroup>
+          </ItemGroup>
 
   <ItemGroup>
     <Manifest Include="$(ApplicationManifest)" />
@@ -56,7 +59,8 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <PackageReference Include="H.NotifyIcon.WinUI" />
-    <PackageReference Include="Microsoft.WindowsAppSDK" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Momentum5.Core\Momentum5.Core.csproj" />
@@ -78,10 +82,20 @@
 
   <!-- Publish Properties -->
   <PropertyGroup>
-    <PublishReadyToRun Condition="'$(Configuration)' == 'Debug'">False</PublishReadyToRun>
-    <PublishReadyToRun Condition="'$(Configuration)' != 'Debug'">True</PublishReadyToRun>
-    <PublishTrimmed>false</PublishTrimmed>
+    <PublishAot>true</PublishAot>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <CsWinRTAotWarningLevel>2</CsWinRTAotWarningLevel>
+    <OptimizationPreference>Speed</OptimizationPreference>
     <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <StartupObject>Momentum5.App.Program</StartupObject>
   </PropertyGroup>
+
+  <!-- The MSIX tooling still packs the managed runtime and assemblies next to the Native AOT exe (~65 MB that nothing loads). -->
+  <Target Name="DropManagedFilesFromAotPackage" BeforeTargets="_ComputeAppxPackagePayload" AfterTargets="WinAppSdkRemoveLinkedFilesFromPayload" Condition="'$(PublishAot)' == 'true' and '$(IncludePublishItemsOutputGroup)' == 'true'">
+    <ItemGroup>
+      <_M5Managed Include="@(PackagingOutputs)" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(PackagingOutputs.Identity)', 'microsoft\.netcore\.app\.runtime|[\\/]lib(_manual)?[\\/]net[0-9][^\\/]*[\\/][^\\/]+\.dll$|\.(runtimeconfig|deps)\.json$|[\\/]Momentum5\.[A-Za-z.]+\.dll$'))" />
+      <PackagingOutputs Remove="@(_M5Managed)" />
+    </ItemGroup>
+  </Target>
 </Project>

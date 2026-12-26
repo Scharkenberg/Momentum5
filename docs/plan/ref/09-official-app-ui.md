@@ -1,6 +1,6 @@
 # 09 Official app UI reference (ABSOLUTELY INDISPENSABLE, NOT FOR COMPACTING)
 
-Source: Smart Control Plus (Android) screenshots, headset "Joe's Vibe Cans", FW 6.21.5. Images: `screenshots/01..17-*.jpg`.
+Source: Smart Control Plus (Android) screenshots, headset "Joe's Vibe Cans", FW 6.21.5. Images: `screenshots/01..17-*.jpg`. (without 08 and 11)
 Keep this file and the images through every context compaction; the UI is built to mirror them.
 
 ## Information architecture
@@ -58,5 +58,5 @@ Radio list: Never (selected) | 15 min | 30 min | 60 min. "Sets the time after wh
 Radio: Tone & voice prompts (English) | Tone only (selected) | Off. **Volume** slider Quiet..Loud. **Language** English (greyed unless voice prompts are on).
 
 ## Windows port decisions
-- Find headphones: omit (phone location). Sound zones: keep, use Windows location + this editor layout (EQ preset / noise mode on enter and leave).
+- Find headphones: last connected time, and place when places are on (2026-12-23). Sound zones: keep, use Windows location + this editor layout (EQ preset / noise mode on enter and leave).
 - Nav order mirrors the app: Dashboard (My Device), Device Settings, Connections, Sound zones, Diagnostics, Settings.

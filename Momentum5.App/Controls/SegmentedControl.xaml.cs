@@ -2,25 +2,36 @@ using System;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
 
 namespace Momentum5.App.Controls;
 
-/// <summary>Equal-width segmented selector (the official app's Adaptive | Custom | Off). <see cref="Options"/> is comma separated; bind <see cref="SelectedIndex"/> two-way.</summary>
+/// <summary>Options is comma separated.</summary>
 public sealed partial class SegmentedControl : UserControl
 {
 	public static readonly DependencyProperty OptionsProperty = DependencyProperty.Register(nameof(Options), typeof(string), typeof(SegmentedControl), new PropertyMetadata(string.Empty, (d, _) => ((SegmentedControl)d).Rebuild()));
 
 	public static readonly DependencyProperty SelectedIndexProperty = DependencyProperty.Register(nameof(SelectedIndex), typeof(int), typeof(SegmentedControl), new PropertyMetadata(-1, (d, _) => ((SegmentedControl)d).Sync()));
 
-	public static readonly DependencyProperty DenseProperty = DependencyProperty.Register(nameof(Dense), typeof(bool), typeof(SegmentedControl), new PropertyMetadata(false, (d, _) => ((SegmentedControl)d).Rebuild()));
-
-	public SegmentedControl() => InitializeComponent();
-
-	/// <summary>Shorter segments for compact layouts.</summary>
-	public bool Dense
+	public SegmentedControl()
 	{
-		get => (bool)GetValue(DenseProperty);
-		set => SetValue(DenseProperty, value);
+		InitializeComponent();
+		IsTabStop = false;
+		KeyDown += OnKeyDown;
+	}
+
+	/// <summary>One tab stop for the group; the arrow keys move the selection, as in a radio group.</summary>
+	private void OnKeyDown(object sender, KeyRoutedEventArgs e)
+	{
+		var step = e.Key switch { VirtualKey.Left or VirtualKey.Up => -1, VirtualKey.Right or VirtualKey.Down => 1, _ => 0 };
+		var next = SelectedIndex + step;
+		if (step != 0 && next >= 0 && next < Host.Children.Count && Host.Children[next] is SegmentButton button)
+		{
+			e.Handled = true;
+			button.Select?.Invoke();
+			button.Focus(FocusState.Keyboard);
+		}
 	}
 
 	public string Options
@@ -44,21 +55,22 @@ public sealed partial class SegmentedControl : UserControl
 		{
 			var index = i;
 			Host.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-			var button = new ToggleButton
+			var button = new SegmentButton
 			{
 				Content = items[i],
 				HorizontalAlignment = HorizontalAlignment.Stretch,
-				MinHeight = Dense ? 28 : 40,
+				MinHeight = 32,
 				MinWidth = 0,
-				Padding = Dense ? new Thickness(4, 0, 4, 0) : new Thickness(6, 5, 6, 6),
-				CornerRadius = new CornerRadius(8),
-				FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+				Padding = new Thickness(4, 0, 4, 0),
 			};
-			button.Click += (_, _) =>
+			button.Select = () =>
 			{
 				SelectedIndex = index;
 				Sync();
 			};
+			button.Click += (_, _) => button.Select();
+			Microsoft.UI.Xaml.Automation.AutomationProperties.SetPositionInSet(button, i + 1);
+			Microsoft.UI.Xaml.Automation.AutomationProperties.SetSizeOfSet(button, items.Length);
 			Grid.SetColumn(button, i);
 			Host.Children.Add(button);
 		}
@@ -73,6 +85,7 @@ public sealed partial class SegmentedControl : UserControl
 			if (Host.Children[i] is ToggleButton b)
 			{
 				b.IsChecked = i == SelectedIndex;
+				b.IsTabStop = i == Math.Max(0, SelectedIndex);
 			}
 		}
 	}

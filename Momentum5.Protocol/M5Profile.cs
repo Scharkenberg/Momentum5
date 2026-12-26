@@ -6,12 +6,11 @@ namespace Momentum5.Protocol;
 
 public sealed record ProfileDecision(bool Supported, TrustTier Trust, string Reason);
 
-/// <summary>The one supported product: model gate and firmware trust tiers (ref/04).</summary>
 public static class M5Profile
 {
 	public const string ModelPrefix = "M5AEBT";
 
-	/// <summary>Firmware versions confirmed on hardware. Add a line after the V-01 matrix passes on a new one.</summary>
+	/// <summary>Confirmed on hardware.</summary>
 	public static IReadOnlyList<FirmwareVersion> Verified { get; } = [new FirmwareVersion(6, 21, 5)];
 
 	public static ProfileDecision Evaluate(string model, FirmwareVersion firmware)
@@ -37,10 +36,8 @@ public static class M5Profile
 		return new ProfileDecision(true, TrustTier.Unknown, "Unverified firmware; read-only.");
 	}
 
-	/// <summary>Whether a SET through <paramref name="binding"/> may be sent at this trust tier.</summary>
 	public static bool Allows(ISettingBinding binding, TrustTier trust, bool devMode = false)
 	{
-		ArgumentNullException.ThrowIfNull(binding);
 		return binding.Safety switch
 		{
 			SafetyClass.Read => true,

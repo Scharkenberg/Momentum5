@@ -7,7 +7,6 @@ public static class BindingDefaults
 	public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
 }
 
-/// <summary>Non-generic view of a <see cref="SettingBinding{T}"/> for registries, pipeline and the fake device.</summary>
 public interface ISettingBinding
 {
 	string Name { get; }
@@ -40,7 +39,6 @@ public interface ISettingBinding
 
 	IReadOnlyList<object> SampleValues { get; }
 
-	// ---- host side ----
 	byte[] BuildGetPayload(int index);
 
 	bool TryDecodeResponse(ReadOnlySpan<byte> payload, int index, out object? value);
@@ -49,7 +47,6 @@ public interface ISettingBinding
 
 	Exception? MapError(byte reason, int index);
 
-	// ---- device side (FakeM5) ----
 	bool TryParseGet(ReadOnlySpan<byte> payload, out int index);
 
 	bool TryDecodeSet(ReadOnlySpan<byte> payload, out int index, out object? value);
@@ -67,10 +64,8 @@ public sealed record SettingBinding<T> : ISettingBinding
 
 	public required SafetyClass Safety { get; init; }
 
-	/// <summary>GET response / push format.</summary>
 	public required IPayloadFormat<T> Format { get; init; }
 
-	/// <summary>SET payload format; defaults to <see cref="Format"/>.</summary>
 	public IPayloadFormat<T>? SetFormat { get; init; }
 
 	public ushort? GetCmd { get; init; }
@@ -79,10 +74,8 @@ public sealed record SettingBinding<T> : ISettingBinding
 
 	public ushort? PushCmd { get; init; }
 
-	/// <summary>Fixed GET request bytes (before the index byte, if indexed).</summary>
 	public ReadOnlyMemory<byte> GetSelector { get; init; }
 
-	/// <summary>GET appends the index byte; SET is prefixed with it.</summary>
 	public bool Indexed { get; init; }
 
 	public TimeSpan Timeout { get; init; } = BindingDefaults.Timeout;
@@ -204,10 +197,8 @@ public sealed record SettingBinding<T> : ISettingBinding
 	}
 }
 
-/// <summary>Concise binding factory used by the *Bindings files.</summary>
 internal static class Bind
 {
-	/// <summary>GET selector <c>00</c> used by AutoOff and EqAllGains.</summary>
 	public static readonly byte[] ZeroSelector = [0x00];
 
 	public static SettingBinding<T> Create<T>(
@@ -280,7 +271,6 @@ public sealed class BindingRegistry
 
 	public void Register(ISettingBinding binding)
 	{
-		ArgumentNullException.ThrowIfNull(binding);
 		if (!_byName.TryAdd(binding.Name, binding))
 		{
 			throw new ArgumentException($"Duplicate binding '{binding.Name}'.", nameof(binding));
@@ -311,7 +301,6 @@ public sealed class BindingRegistry
 
 	public SettingBinding<T>? Find<T>(SettingKey<T> key) => ByName(key.Name) as SettingBinding<T>;
 
-	/// <summary>Bindings that use this command as GET, SET or push word (type bits ignored).</summary>
 	public IReadOnlyList<ISettingBinding> ByCommand(GaiaVendor vendor, ushort command) =>
 		_byCommand.TryGetValue((vendor, GaiaWord.AsCommand(command)), out var list) ? list : None;
 }

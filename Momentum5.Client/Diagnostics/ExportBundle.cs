@@ -9,7 +9,7 @@ using Momentum5.Core.Settings;
 
 namespace Momentum5.Client;
 
-/// <summary>Deterministic MAC pseudonymisation: the same address always maps to the same locally administered address.</summary>
+/// <summary>The same address always maps to the same made-up one.</summary>
 public static partial class MacAnonymizer
 {
 	public static ulong Map(ulong address)
@@ -31,7 +31,6 @@ public static partial class MacAnonymizer
 		return string.Join(':', Enumerable.Range(0, 6).Select(i => hex.Substring(i * 2, 2)));
 	}
 
-	/// <summary>Replaces every colon/dash separated MAC in <paramref name="text"/>.</summary>
 	public static string Scrub(string text) =>
 		MacPattern().Replace(text, m => Format(Map(ulong.Parse(m.Value.Replace(":", string.Empty, StringComparison.Ordinal).Replace("-", string.Empty, StringComparison.Ordinal), NumberStyles.HexNumber, CultureInfo.InvariantCulture))));
 
@@ -39,14 +38,10 @@ public static partial class MacAnonymizer
 	private static partial Regex MacPattern();
 }
 
-/// <summary>Diagnostics zip: last 24 h of frames, snapshot, settings and environment. Serial, name and MACs are masked when anonymising.</summary>
 public static class ExportBundle
 {
 	public static async Task CreateAsync(string zipPath, string logDirectory, HeadsetSnapshot snapshot, AppSettings settings, bool anonymize, TimeProvider? time = null, CancellationToken ct = default)
 	{
-		ArgumentException.ThrowIfNullOrEmpty(zipPath);
-		ArgumentNullException.ThrowIfNull(snapshot);
-		ArgumentNullException.ThrowIfNull(settings);
 		var now = (time ?? TimeProvider.System).GetUtcNow();
 		var cutoff = now.AddHours(-24);
 		await using var file = File.Create(zipPath);
@@ -73,6 +68,16 @@ public static class ExportBundle
 		}
 
 		Add(zip, "frames.jsonl", frames.ToString());
+		foreach (var name in new[] { "connection.log", AppLog.FileName, LowLatencyLog.FileName })
+		{
+			var path = Path.Combine(logDirectory, name);
+			if (File.Exists(path))
+			{
+				var text = string.Join('\n', await ReadLinesAsync(path, ct).ConfigureAwait(false));
+				Add(zip, name, anonymize ? MacAnonymizer.Scrub(text) : text);
+			}
+		}
+
 		Add(zip, "snapshot.json", SnapshotJson(snapshot, anonymize));
 		Add(zip, "settings.json", SettingsJson(settings, anonymize));
 		Add(zip, "env.txt", $"os: {RuntimeInformation.OSDescription}\nruntime: {RuntimeInformation.FrameworkDescription}\narch: {RuntimeInformation.ProcessArchitecture}\nutc: {now:O}\nanonymized: {anonymize}\n");
